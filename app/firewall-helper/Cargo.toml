@@ -1,0 +1,16 @@
+[package]
+name = "dimcontrol-firewall-helper"
+description = "Elevated helper that applies DimControl's WFP firewall rules"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+dc-core = { workspace = true }
+dc-firewall = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Windows console app: it is launched hidden by the main app, communicates via
+# exit codes and a result file, never via a visible console.

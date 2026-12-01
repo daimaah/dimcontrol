@@ -1,0 +1,15 @@
+[package]
+name = "dc-firewall"
+description = "User-mode WFP app-firewall management for DimControl (per-app persistent block filters)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Rpc",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+] }

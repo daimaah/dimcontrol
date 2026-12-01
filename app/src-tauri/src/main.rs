@@ -3,6 +3,7 @@
 //! DimControl — open-source Windows monitoring suite.
 
 mod commands;
+mod firewall;
 mod state;
 mod tray;
 
@@ -38,6 +39,8 @@ fn main() {
             commands::pause_set,
             commands::metrics_catalog,
             commands::app_info,
+            firewall::firewall_status,
+            firewall::firewall_set_block,
         ])
         .setup(|app| {
             let app_state = state::init(app.handle())?;

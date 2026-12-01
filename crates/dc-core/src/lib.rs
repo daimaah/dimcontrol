@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod events;
+pub mod firewall;
 pub mod history;
 pub mod metrics;
 pub mod process;
@@ -12,6 +13,7 @@ pub mod snapshot;
 
 pub use config::{AlertSettings, Settings};
 pub use events::{AlertEvent, AlertKind, Severity};
+pub use firewall::{FirewallRule, RuleFile, RULE_FILE_VERSION};
 pub use history::{MinuteRow, Point, SeriesResponse};
 pub use metrics::{gpu_key, temp_key, MetricDef, MetricUnit, METRICS};
 pub use process::{NetConnection, ProcessInfo, Proto, Tick};

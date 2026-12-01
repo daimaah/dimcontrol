@@ -153,3 +153,16 @@ export interface Settings {
   launchOnStartup: boolean;
   alerts: AlertSettings;
 }
+
+export interface FirewallRule {
+  appPath: string;
+  blocked: boolean;
+  updatedMs: number;
+}
+
+export interface FirewallStatus {
+  rules: FirewallRule[];
+  activeBlocked: string[];
+  helperFound: boolean;
+  error: string | null;
+}

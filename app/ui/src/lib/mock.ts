@@ -3,6 +3,7 @@
 
 import type {
   AlertEvent,
+  FirewallStatus,
   MetricDef,
   ProcessInfo,
   SeriesResponse,
@@ -146,6 +147,25 @@ function mockSeries(metric: string, fromMs: number, toMs: number): SeriesRespons
 let paused = false;
 let alertTimer: ReturnType<typeof setTimeout> | null = null;
 
+const mockFirewallRules: FirewallStatus["rules"] = [
+  {
+    appPath: "C:\\Program Files\\sketchy\\toolbar.exe",
+    blocked: true,
+    updatedMs: Date.now() - 600_000,
+  },
+];
+
+function mockFirewallStatus(): FirewallStatus {
+  return {
+    rules: mockFirewallRules,
+    activeBlocked: mockFirewallRules
+      .filter((r) => r.blocked)
+      .map((r) => r.appPath),
+    helperFound: true,
+    error: null,
+  };
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function mockCmd(name: string, args?: Record<string, any>): Promise<any> {
   switch (name) {
@@ -192,6 +212,20 @@ export function mockCmd(name: string, args?: Record<string, any>): Promise<any> 
     case "settings_set":
       Object.assign(mockSettings, args?.settings ?? {});
       return Promise.resolve(mockSettings);
+    case "firewall_status":
+      return Promise.resolve(mockFirewallStatus());
+    case "firewall_set_block": {
+      const path = String(args?.appPath ?? "");
+      const blocked = Boolean(args?.blocked);
+      const existing = mockFirewallRules.find((r) => r.appPath === path);
+      if (existing) {
+        existing.blocked = blocked;
+        existing.updatedMs = Date.now();
+      } else {
+        mockFirewallRules.push({ appPath: path, blocked, updatedMs: Date.now() });
+      }
+      return Promise.resolve(mockFirewallStatus());
+    }
     case "app_info":
       return Promise.resolve({ version: "0.1.0-mock", paused });
     default:

@@ -1,6 +1,6 @@
 //! SQLite storage for DimControl: minute-aggregated metric history and alert events.
 
-use dc_core::{AlertEvent, AlertKind, MinuteRow, Point, Severity};
+use dc_core::{AlertEvent, AlertKind, FirewallRule, MinuteRow, Point, Severity};
 use rusqlite::{params, Connection};
 use std::path::Path;
 
@@ -22,6 +22,11 @@ CREATE TABLE IF NOT EXISTS events (
     title     TEXT NOT NULL,
     message   TEXT NOT NULL,
     ack       INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS firewall_rules (
+    app_path  TEXT PRIMARY KEY,
+    blocked   INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
 );
 ";
 
@@ -167,6 +172,52 @@ impl Store {
         self.conn
             .execute("UPDATE events SET ack = 1 WHERE ack = 0", [])
     }
+
+    /// Insert or update a firewall rule for one executable.
+    pub fn set_firewall_rule(
+        &self,
+        app_path: &str,
+        blocked: bool,
+        updated_ms: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO firewall_rules (app_path, blocked, updated_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(app_path) DO UPDATE SET blocked = excluded.blocked, updated_ms = excluded.updated_ms",
+            params![app_path, blocked as i64, updated_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_firewall_rule(&self, app_path: &str) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM firewall_rules WHERE app_path = ?1",
+            params![app_path],
+        )
+    }
+
+    /// All rules, most recently changed first.
+    pub fn firewall_rules(&self) -> rusqlite::Result<Vec<FirewallRule>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app_path, blocked, updated_ms FROM firewall_rules ORDER BY updated_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(FirewallRule {
+                app_path: row.get(0)?,
+                blocked: row.get::<_, i64>(1)? != 0,
+                updated_ms: row.get(2)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Just the currently blocked executables — the helper's desired state.
+    pub fn firewall_blocked_paths(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app_path FROM firewall_rules WHERE blocked = 1 ORDER BY app_path",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +285,26 @@ mod tests {
         s.insert_event(&ev).unwrap();
         assert_eq!(s.ack_all().unwrap(), 1);
         assert!(s.events(true, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn firewall_rules_upsert_and_list() {
+        let s = store();
+        s.set_firewall_rule(r"C:\a\evil.exe", true, 100).unwrap();
+        s.set_firewall_rule(r"C:\b\bad.exe", true, 200).unwrap();
+        // unblock via upsert
+        s.set_firewall_rule(r"C:\a\evil.exe", false, 300).unwrap();
+
+        let rules = s.firewall_rules().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].app_path, r"C:\a\evil.exe"); // newest first
+        assert!(!rules[0].blocked);
+
+        let blocked = s.firewall_blocked_paths().unwrap();
+        assert_eq!(blocked, vec![r"C:\b\bad.exe".to_string()]);
+
+        assert_eq!(s.remove_firewall_rule(r"C:\b\bad.exe").unwrap(), 1);
+        assert!(s.firewall_blocked_paths().unwrap().is_empty());
     }
 
     #[test]

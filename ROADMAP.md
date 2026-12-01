@@ -16,10 +16,13 @@ open source.
 
 ## Phase 2 — App controls (AppControl "Pro" parity)
 
-- [ ] **App Firewall** — per-app allow/block rules using **user-mode Windows
-      Filtering Platform** (`FwpmEngineOpen0` + ALE-layer filters keyed by
-      `FWPM_CONDITION_ALE_APP_ID_PATH`, the same approach as simplewall).
-      No kernel driver required; MIT-compatible licensing.
+- [x] **App Firewall** — per-app internet blocking using **user-mode Windows
+      Filtering Platform** (persistent block filters on the four ALE layers,
+      keyed by `FWPM_CONDITION_ALE_APP_ID`, simplewall's approach). Applied
+      through a small elevated helper (`dimcontrol-firewall-helper.exe`,
+      one UAC prompt per apply); the app itself stays non-elevated and
+      Run-key autostart keeps working. Blocks survive reboots without a
+      background service.
 - [ ] **CPU priority controls** — set priority class per process; "priority
       pinning" re-applies on launch using a process-creation watcher
       (WMI `Win32_ProcessStartTrace` or ETW).

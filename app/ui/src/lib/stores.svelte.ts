@@ -1,6 +1,6 @@
 import type { AlertEvent, ProcessInfo, Settings, Snapshot } from "./types";
 
-export type Page = "overview" | "processes" | "history" | "events" | "settings";
+export type Page = "overview" | "processes" | "firewall" | "history" | "events" | "settings";
 
 export interface Toast extends AlertEvent {
   seenAt: number;
