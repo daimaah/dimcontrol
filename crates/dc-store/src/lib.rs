@@ -1,6 +1,8 @@
 //! SQLite storage for DimControl: minute-aggregated metric history and alert events.
 
-use dc_core::{AlertEvent, AlertKind, FirewallRule, MinuteRow, Point, Severity};
+use dc_core::{
+    AlertEvent, AlertKind, FirewallRule, MinuteRow, Point, PriorityClass, PriorityRule, Severity,
+};
 use rusqlite::{params, Connection};
 use std::path::Path;
 
@@ -26,6 +28,11 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS firewall_rules (
     app_path  TEXT PRIMARY KEY,
     blocked   INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS priority_rules (
+    app_path  TEXT PRIMARY KEY,
+    priority  TEXT NOT NULL,
     updated_ms INTEGER NOT NULL
 );
 ";
@@ -218,6 +225,49 @@ impl Store {
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect()
     }
+
+    /// Insert or update the pinning rule for one executable.
+    pub fn set_priority_rule(
+        &self,
+        app_path: &str,
+        priority: PriorityClass,
+        updated_ms: i64,
+    ) -> rusqlite::Result<()> {
+        let priority_str = serde_json::to_string(&priority)
+            .unwrap_or_else(|_| "\"normal\"".into())
+            .trim_matches('"')
+            .to_string();
+        self.conn.execute(
+            "INSERT INTO priority_rules (app_path, priority, updated_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(app_path) DO UPDATE SET priority = excluded.priority, updated_ms = excluded.updated_ms",
+            params![app_path, priority_str, updated_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_priority_rule(&self, app_path: &str) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM priority_rules WHERE app_path = ?1",
+            params![app_path],
+        )
+    }
+
+    /// All pinning rules, most recently changed first.
+    pub fn priority_rules(&self) -> rusqlite::Result<Vec<PriorityRule>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app_path, priority, updated_ms FROM priority_rules ORDER BY updated_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let priority_str: String = row.get(1)?;
+            Ok(PriorityRule {
+                app_path: row.get(0)?,
+                priority: serde_json::from_str(&format!("\"{priority_str}\""))
+                    .unwrap_or(PriorityClass::Normal),
+                updated_ms: row.get(2)?,
+            })
+        })?;
+        rows.collect()
+    }
 }
 
 #[cfg(test)]
@@ -305,6 +355,29 @@ mod tests {
 
         assert_eq!(s.remove_firewall_rule(r"C:\b\bad.exe").unwrap(), 1);
         assert!(s.firewall_blocked_paths().unwrap().is_empty());
+    }
+
+    #[test]
+    fn priority_rules_upsert_and_list() {
+        let s = store();
+        s.set_priority_rule(r"C:\g\game.exe", PriorityClass::High, 100)
+            .unwrap();
+        s.set_priority_rule(r"C:\b\bench.exe", PriorityClass::Idle, 200)
+            .unwrap();
+        // change via upsert
+        s.set_priority_rule(r"C:\g\game.exe", PriorityClass::AboveNormal, 300)
+            .unwrap();
+
+        let rules = s.priority_rules().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].app_path, r"C:\g\game.exe");
+        assert_eq!(rules[0].priority, PriorityClass::AboveNormal);
+        assert_eq!(rules[1].priority, PriorityClass::Idle);
+
+        assert_eq!(s.remove_priority_rule(r"C:\g\game.exe").unwrap(), 1);
+        let rules = s.priority_rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].priority, PriorityClass::Idle);
     }
 
     #[test]

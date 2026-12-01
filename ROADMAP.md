@@ -23,9 +23,11 @@ open source.
       one UAC prompt per apply); the app itself stays non-elevated and
       Run-key autostart keeps working. Blocks survive reboots without a
       background service.
-- [ ] **CPU priority controls** — set priority class per process; "priority
-      pinning" re-applies on launch using a process-creation watcher
-      (WMI `Win32_ProcessStartTrace` or ETW).
+- [x] **CPU priority controls** — set the priority class per process from the
+      Processes page (read + write via `GetPriorityClass`/`SetPriorityClass`);
+      "priority pinning" rules re-apply automatically every 2 s by polling
+      (no admin-only process-start watcher needed), so new launches of a
+      pinned executable get the pinned class within seconds.
 - [ ] **Application whitelist** — alert/notify when an unknown exe starts.
 - [ ] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`).
 - [ ] IPv6 connection tables.

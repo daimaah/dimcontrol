@@ -2,6 +2,23 @@
 
 export type Proto = "tcp" | "udp";
 
+export type PriorityClass =
+  | "idle"
+  | "below-normal"
+  | "normal"
+  | "above-normal"
+  | "high"
+  | "realtime";
+
+export const PRIORITY_CLASSES: { value: PriorityClass; label: string }[] = [
+  { value: "idle", label: "Idle" },
+  { value: "below-normal", label: "Below normal" },
+  { value: "normal", label: "Normal" },
+  { value: "above-normal", label: "Above normal" },
+  { value: "high", label: "High" },
+  { value: "realtime", label: "Realtime" },
+];
+
 export interface NetConnection {
   proto: Proto;
   local: string;
@@ -18,6 +35,13 @@ export interface ProcessInfo {
   diskReadBps: number;
   diskWriteBps: number;
   connections: NetConnection[];
+  priorityClass: PriorityClass | null;
+}
+
+export interface PriorityRule {
+  appPath: string;
+  priority: PriorityClass;
+  updatedMs: number;
 }
 
 export interface CpuInfo {

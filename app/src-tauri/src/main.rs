@@ -4,6 +4,7 @@
 
 mod commands;
 mod firewall;
+mod priority;
 mod state;
 mod tray;
 
@@ -42,10 +43,14 @@ fn main() {
             firewall::firewall_status,
             firewall::firewall_set_block,
             firewall::firewall_remove_rule,
+            priority::set_process_priority,
+            priority::priority_rules,
+            priority::set_priority_rule,
         ])
         .setup(|app| {
             let app_state = state::init(app.handle())?;
             app.manage(app_state);
+            priority::spawn_pinning(app.handle().clone());
 
             if let Some(win) = app.get_webview_window("main") {
                 let start_minimized = app

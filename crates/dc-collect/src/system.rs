@@ -93,8 +93,9 @@ impl SystemCollector {
             .values()
             .map(|p| {
                 let du = p.disk_usage();
+                let pid = p.pid().as_u32();
                 ProcessInfo {
-                    pid: p.pid().as_u32(),
+                    pid,
                     name: p.name().to_string_lossy().into_owned(),
                     path: p.exe().map(|e| e.to_string_lossy().into_owned()),
                     cpu_usage: p.cpu_usage(),
@@ -102,6 +103,7 @@ impl SystemCollector {
                     disk_read_bps: du.read_bytes as f64 / secs,
                     disk_write_bps: du.written_bytes as f64 / secs,
                     connections: Vec::new(),
+                    priority_class: crate::process_priority::get(pid),
                 }
             })
             .collect();

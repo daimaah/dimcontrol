@@ -5,6 +5,8 @@ import type {
   AlertEvent,
   FirewallStatus,
   MetricDef,
+  PriorityClass,
+  PriorityRule,
   ProcessInfo,
   SeriesResponse,
   Settings,
@@ -125,8 +127,17 @@ function mockProcesses(snap: Snapshot): ProcessInfo[] {
             },
           ]
         : [],
+    priorityClass: (i % 4 === 0 ? "above-normal" : "normal") as PriorityClass,
   }));
 }
+
+const mockPriorityRules: PriorityRule[] = [
+  {
+    appPath: "C:\\Program Files\\mock\\chrome.exe",
+    priority: "high",
+    updatedMs: Date.now() - 120_000,
+  },
+];
 
 function mockSeries(metric: string, fromMs: number, toMs: number): SeriesResponse {
   const points = [];
@@ -231,6 +242,28 @@ export function mockCmd(name: string, args?: Record<string, any>): Promise<any> 
       const idx = mockFirewallRules.findIndex((r) => r.appPath === path);
       if (idx >= 0) mockFirewallRules.splice(idx, 1);
       return Promise.resolve(mockFirewallStatus());
+    }
+    case "priority_rules":
+      return Promise.resolve(mockPriorityRules);
+    case "set_process_priority": {
+      const pid = Number(args?.pid ?? 0);
+      const target = String(args?.priority ?? "normal");
+      const p = mockProcesses(mockSnapshot(Date.now())).find((x) => x.pid === pid);
+      if (p) p.priorityClass = target as PriorityClass;
+      return Promise.resolve(target);
+    }
+    case "set_priority_rule": {
+      const path = String(args?.appPath ?? "");
+      const priority = args?.priority as PriorityClass | null;
+      const idx = mockPriorityRules.findIndex((r) => r.appPath === path);
+      if (priority === null || priority === undefined) {
+        if (idx >= 0) mockPriorityRules.splice(idx, 1);
+      } else if (idx >= 0) {
+        mockPriorityRules[idx] = { appPath: path, priority, updatedMs: Date.now() };
+      } else {
+        mockPriorityRules.push({ appPath: path, priority, updatedMs: Date.now() });
+      }
+      return Promise.resolve(mockPriorityRules);
     }
     case "app_info":
       return Promise.resolve({ version: "0.1.0-mock", paused });

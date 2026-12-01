@@ -31,6 +31,53 @@ pub struct ProcessInfo {
     pub disk_read_bps: f64,
     pub disk_write_bps: f64,
     pub connections: Vec<NetConnection>,
+    /// Windows priority class, if readable.
+    pub priority_class: Option<PriorityClass>,
+}
+
+/// Windows priority classes, wire format is the lowercase kebab form used in
+/// the priority_rules table and the UI dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PriorityClass {
+    Idle,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    High,
+    Realtime,
+}
+
+impl PriorityClass {
+    pub const ALL: [PriorityClass; 6] = [
+        PriorityClass::Idle,
+        PriorityClass::BelowNormal,
+        PriorityClass::Normal,
+        PriorityClass::AboveNormal,
+        PriorityClass::High,
+        PriorityClass::Realtime,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PriorityClass::Idle => "Idle",
+            PriorityClass::BelowNormal => "Below normal",
+            PriorityClass::Normal => "Normal",
+            PriorityClass::AboveNormal => "Above normal",
+            PriorityClass::High => "High",
+            PriorityClass::Realtime => "Realtime",
+        }
+    }
+}
+
+/// A pinning rule: `priority` is re-applied to every process from
+/// `app_path` while DimControl runs (polling re-apply, no watcher needed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriorityRule {
+    pub app_path: String,
+    pub priority: PriorityClass,
+    pub updated_ms: i64,
 }
 
 /// One full sampler tick: system metrics plus the process table.
@@ -51,5 +98,18 @@ mod tests {
     #[test]
     fn proto_is_lowercase() {
         assert_eq!(serde_json::to_string(&Proto::Tcp).unwrap(), r#""tcp""#);
+    }
+
+    #[test]
+    fn priority_class_kebab_roundtrip() {
+        for c in PriorityClass::ALL {
+            let json = serde_json::to_string(&c).unwrap();
+            let back: PriorityClass = serde_json::from_str(&json).unwrap();
+            assert_eq!(c, back);
+        }
+        assert_eq!(
+            serde_json::to_string(&PriorityClass::AboveNormal).unwrap(),
+            r#""above-normal""#
+        );
     }
 }
