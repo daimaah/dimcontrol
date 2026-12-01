@@ -163,6 +163,6 @@ export interface FirewallRule {
 export interface FirewallStatus {
   rules: FirewallRule[];
   activeBlocked: string[];
+  statusUpdatedMs: number | null;
   helperFound: boolean;
-  error: string | null;
 }

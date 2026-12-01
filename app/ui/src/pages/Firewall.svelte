@@ -46,6 +46,20 @@
     }
   }
 
+  async function remove(appPath: string): Promise<void> {
+    busy = appPath;
+    error = "";
+    notice = "";
+    try {
+      status = await cmd<FirewallStatus>("firewall_remove_rule", { appPath });
+      notice = `Removed rule for ${appPath.split("\\").pop()}.`;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = null;
+    }
+  }
+
   function ruleFor(path: string): FirewallStatus["rules"][number] | undefined {
     return status?.rules.find((r) => r.appPath.toLowerCase() === path.toLowerCase());
   }
@@ -64,11 +78,6 @@
 {#if status && !status.helperFound}
   <div class="paused-banner" style="border-color: rgba(248,113,113,.4); background: rgba(248,113,113,.1); color: var(--red)">
     ⚠ dimcontrol-firewall-helper.exe was not found next to the app — rebuild the workspace to enable the firewall.
-  </div>
-{/if}
-{#if status?.error}
-  <div class="paused-banner" style="border-color: rgba(251,191,36,.4); color: var(--amber)">
-    ⚠ Live WFP status unavailable: {status.error} — showing stored rules only.
   </div>
 {/if}
 {#if error}
@@ -172,7 +181,8 @@
     <span class="spacer"></span>
     {#if status?.activeBlocked?.length}
       <span class="faint" style="font-size: 12px">
-        {status.activeBlocked.length} active in WFP now
+        {status.activeBlocked.length} active in WFP · as of
+        {status.statusUpdatedMs ? fmtDateTime(status.statusUpdatedMs) : "—"}
       </span>
     {/if}
     <button class="btn" style="padding: 4px 12px; font-size: 12px" onclick={refresh}>Refresh</button>
@@ -185,6 +195,7 @@
           <th class="no-sort">State</th>
           <th class="no-sort">Changed</th>
           <th class="no-sort num">Live</th>
+          <th class="no-sort num">Action</th>
         </tr>
       </thead>
       <tbody>
@@ -205,6 +216,36 @@
               {:else}
                 <span class="faint">—</span>
               {/if}
+            </td>
+            <td class="num">
+              {#if rule.blocked}
+                <button
+                  class="btn"
+                  style="padding: 3px 10px; font-size: 12px"
+                  disabled={busy !== null}
+                  onclick={() => apply(rule.appPath, false)}
+                >
+                  Unblock
+                </button>
+              {:else}
+                <button
+                  class="btn danger"
+                  style="padding: 3px 10px; font-size: 12px"
+                  disabled={busy !== null}
+                  onclick={() => apply(rule.appPath, true)}
+                >
+                  Block
+                </button>
+              {/if}
+              <button
+                class="btn danger"
+                style="padding: 3px 10px; font-size: 12px"
+                title="Remove the rule and unblock (if blocked)"
+                disabled={busy !== null}
+                onclick={() => apply(rule.appPath, false).then(() => remove(rule.appPath))}
+              >
+                ✕
+              </button>
             </td>
           </tr>
         {/each}

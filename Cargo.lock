@@ -853,7 +853,6 @@ dependencies = [
  "dc-alerts",
  "dc-collect",
  "dc-core",
- "dc-firewall",
  "dc-store",
  "serde",
  "serde_json",

@@ -41,6 +41,7 @@ fn main() {
             commands::app_info,
             firewall::firewall_status,
             firewall::firewall_set_block,
+            firewall::firewall_remove_rule,
         ])
         .setup(|app| {
             let app_state = state::init(app.handle())?;

@@ -161,8 +161,8 @@ function mockFirewallStatus(): FirewallStatus {
     activeBlocked: mockFirewallRules
       .filter((r) => r.blocked)
       .map((r) => r.appPath),
+    statusUpdatedMs: Date.now() - 30_000,
     helperFound: true,
-    error: null,
   };
 }
 
@@ -224,6 +224,12 @@ export function mockCmd(name: string, args?: Record<string, any>): Promise<any> 
       } else {
         mockFirewallRules.push({ appPath: path, blocked, updatedMs: Date.now() });
       }
+      return Promise.resolve(mockFirewallStatus());
+    }
+    case "firewall_remove_rule": {
+      const path = String(args?.appPath ?? "");
+      const idx = mockFirewallRules.findIndex((r) => r.appPath === path);
+      if (idx >= 0) mockFirewallRules.splice(idx, 1);
       return Promise.resolve(mockFirewallStatus());
     }
     case "app_info":

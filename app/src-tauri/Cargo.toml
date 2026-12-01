@@ -9,12 +9,17 @@ repository.workspace = true
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Enabled by `tauri build` for release binaries; makes the app serve the
+# embedded frontendDist instead of the dev server URL. Without it, even a
+# `cargo build --release` binary tries http://localhost:5173.
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 dc-core = { workspace = true }
 dc-collect = { workspace = true }
 dc-store = { workspace = true }
 dc-alerts = { workspace = true }
-dc-firewall = { workspace = true }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"

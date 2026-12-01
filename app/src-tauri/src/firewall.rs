@@ -12,10 +12,24 @@ use crate::state::AppState;
 pub struct FirewallStatus {
     /// Desired rules as stored locally.
     pub rules: Vec<FirewallRule>,
-    /// Executables actually blocked in WFP right now (read-only enumeration).
+    /// Executables actually blocked in WFP as of the last apply — written by
+    /// the elevated helper (live enumeration is admin-only).
     pub active_blocked: Vec<String>,
+    pub status_updated_ms: Option<i64>,
     pub helper_found: bool,
-    pub error: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct StatusSnapshot {
+    updated_ms: i64,
+    blocked_apps: Vec<String>,
+}
+
+fn read_status_snapshot(state: &State<AppState>) -> Option<StatusSnapshot> {
+    let path = data_dir(state).join("firewall-status.json");
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn helper_path() -> PathBuf {
@@ -41,21 +55,22 @@ fn build_status(state: &State<AppState>) -> FirewallStatus {
             return FirewallStatus {
                 rules: vec![],
                 active_blocked: vec![],
+                status_updated_ms: None,
                 helper_found,
-                error: Some("history store unavailable".into()),
             }
         }
     };
     let rules = guard.firewall_rules().unwrap_or_default();
-    let (active_blocked, error) = match dc_firewall::enumerate_blocked() {
-        Ok(v) => (v, None),
-        Err(e) => (vec![], Some(e.to_string())),
-    };
+    drop(guard);
+    let snapshot = read_status_snapshot(state);
     FirewallStatus {
         rules,
-        active_blocked,
+        active_blocked: snapshot
+            .as_ref()
+            .map(|s| s.blocked_apps.clone())
+            .unwrap_or_default(),
+        status_updated_ms: snapshot.map(|s| s.updated_ms),
         helper_found,
-        error,
     }
 }
 
@@ -143,6 +158,88 @@ pub fn firewall_set_block(
         }
         Err(e) => {
             revert_rule(&state, &app_path, prev);
+            Err(e)
+        }
+    }
+}
+
+/// Remove a rule entirely: clears the stored entry and re-applies (which
+/// drops its filters and refreshes the status snapshot) through the helper.
+#[tauri::command]
+pub fn firewall_remove_rule(
+    state: State<AppState>,
+    app_path: String,
+) -> Result<FirewallStatus, String> {
+    let prev = {
+        let guard = state
+            .store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        guard
+            .firewall_rules()
+            .map_err(|e| format!("read rules: {e}"))?
+            .into_iter()
+            .find(|r| r.app_path == app_path)
+    };
+
+    {
+        let guard = state
+            .store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        guard
+            .remove_firewall_rule(&app_path)
+            .map_err(|e| format!("remove rule: {e}"))?;
+        let blocked_paths = guard
+            .firewall_blocked_paths()
+            .map_err(|e| format!("read rules: {e}"))?;
+        let rules_path = data_dir(&state).join("firewall-rules.json");
+        RuleFile::from_paths(&blocked_paths)
+            .save(&rules_path)
+            .map_err(|e| format!("write rules file: {e}"))?;
+    }
+
+    let helper = helper_path();
+    if !helper.exists() {
+        if let Some(rule) = prev {
+            let guard = state.store.lock();
+            if let Ok(guard) = guard {
+                let _ = guard.set_firewall_rule(&app_path, rule.blocked, now_ms());
+            }
+        }
+        return Err("dimcontrol-firewall-helper.exe not found".into());
+    }
+
+    let rules_path = data_dir(&state).join("firewall-rules.json");
+    match run_elevated(&helper, &rules_path) {
+        Ok(0) => Ok(build_status(&state)),
+        Ok(2) => {
+            if let Some(rule) = prev {
+                let guard = state.store.lock();
+                if let Ok(guard) = guard {
+                    let _ = guard.set_firewall_rule(&app_path, rule.blocked, now_ms());
+                }
+            }
+            Err("Administrator approval was declined — the rule was not removed".into())
+        }
+        Ok(code) => {
+            if let Some(rule) = prev {
+                let guard = state.store.lock();
+                if let Ok(guard) = guard {
+                    let _ = guard.set_firewall_rule(&app_path, rule.blocked, now_ms());
+                }
+            }
+            let detail = read_result_error(&rules_path)
+                .unwrap_or_else(|| format!("helper exited with code {code}"));
+            Err(format!("firewall apply failed: {detail}"))
+        }
+        Err(e) => {
+            if let Some(rule) = prev {
+                let guard = state.store.lock();
+                if let Ok(guard) = guard {
+                    let _ = guard.set_firewall_rule(&app_path, rule.blocked, now_ms());
+                }
+            }
             Err(e)
         }
     }
