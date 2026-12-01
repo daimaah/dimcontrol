@@ -49,6 +49,11 @@ npm run tauri dev
 npm run tauri build
 ```
 
+> **Note:** a *debug* binary (`target/debug/dimcontrol.exe`) expects the Vite
+> dev server on `localhost:5173` — launching it standalone shows
+> "connection refused". Run it through `npm run tauri dev`, or use the
+> *release* build (`target/release/dimcontrol.exe`), which embeds the UI.
+
 Run library tests:
 
 ```sh
