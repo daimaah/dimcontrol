@@ -12,7 +12,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/dimcontrol/dimcontrol"
+repository = "https://github.com/daimaah/dimcontrol"
 
 [workspace.dependencies]
 dc-core = { path = "crates/dc-core" }
