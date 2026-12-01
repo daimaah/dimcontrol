@@ -425,6 +425,15 @@ tbody tr.expanded {
 
 /* ---------- events ---------- */
 
+.day-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 14px 0 8px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
 .event-row {
   display: flex;
   gap: 12px;

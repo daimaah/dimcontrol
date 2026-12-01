@@ -37,7 +37,7 @@ open source.
       starts running (broader than the startup whitelist; needs a
       first-seen process baseline and tuning to stay useful).
 - [ ] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`).
-- [ ] IPv6 connection tables.
+- [x] IPv6 connection tables (TCP + UDP owner tables, `[::]:port` formatting).
 - [ ] Full CPU package temperatures — requires a signed kernel driver; planned
       as an **opt-in** component (downloaded separately, not bundled) to keep
       the core AV-clean.

@@ -2,14 +2,16 @@
   import uPlot from "uplot";
   import "uplot/dist/uPlot.min.css";
   import { cmd } from "../lib/bridge";
-  import { fmtBytes, fmtBps, resolveColor } from "../lib/format";
+  import { fmtBytes, fmtBps, resolveColor, withAlpha } from "../lib/format";
   import type { MetricDef, SeriesResponse } from "../lib/types";
 
   let { metrics }: { metrics: MetricDef[] } = $props();
 
   let metric = $state("cpu.usage");
+  let compare = $state("");
   let rangeMs = $state(3_600_000);
   let series = $state<SeriesResponse | null>(null);
+  let seriesB = $state<SeriesResponse | null>(null);
   let loading = $state(false);
   let error = $state("");
   let zoomed = $state(false);
@@ -18,6 +20,8 @@
   let miniBox: HTMLDivElement | null = $state(null);
   let plot: uPlot | null = null;
   let mini: uPlot | null = null;
+  // Whether the current plot instance was built with the overlay series.
+  let plotHasOverlay = $state(false);
 
   const ranges: { label: string; ms: number }[] = [
     { label: "1h", ms: 3_600_000 },
@@ -28,9 +32,11 @@
   ];
 
   const unitOf = $derived(metrics.find((m) => m.key === metric)?.unit ?? "percent");
+  const unitOfB = $derived(metrics.find((m) => m.key === compare)?.unit ?? "percent");
+  const metricLabel = (key: string) => metrics.find((m) => m.key === key)?.label ?? key;
 
-  function fmtValue(v: number): string {
-    switch (unitOf) {
+  function fmtVal(v: number, unit: string): string {
+    switch (unit) {
       case "bytes":
         return fmtBytes(v);
       case "bytespersec":
@@ -39,6 +45,27 @@
         return `${v.toFixed(1)} °C`;
       default:
         return `${v.toFixed(1)}%`;
+    }
+  }
+
+  function fmtValue(v: number): string {
+    return fmtVal(v, unitOf);
+  }
+
+  function fmtValueB(v: number): string {
+    return fmtVal(v, unitOfB);
+  }
+
+  function unitLabel(unit: string): string {
+    switch (unit) {
+      case "bytes":
+        return "bytes";
+      case "bytespersec":
+        return "B/s";
+      case "celsius":
+        return "°C";
+      default:
+        return "%";
     }
   }
 
@@ -55,15 +82,30 @@
     error = "";
     try {
       const to = Date.now();
-      series = await cmd<SeriesResponse>("history_range", {
-        metric,
-        fromMs: to - rangeMs,
-        toMs: to,
-      });
+      const jobs: Promise<SeriesResponse>[] = [
+        cmd<SeriesResponse>("history_range", {
+          metric,
+          fromMs: to - rangeMs,
+          toMs: to,
+        }),
+      ];
+      if (compare) {
+        jobs.push(
+          cmd<SeriesResponse>("history_range", {
+            metric: compare,
+            fromMs: to - rangeMs,
+            toMs: to,
+          }),
+        );
+      }
+      const [main, second] = await Promise.all(jobs);
+      series = main;
+      seriesB = compare ? second : null;
       zoomed = false;
     } catch (e) {
       error = String(e);
       series = null;
+      seriesB = null;
     } finally {
       loading = false;
     }
@@ -81,7 +123,17 @@
   });
 
   function alignedData(points: { tMs: number; value: number }[]): uPlot.AlignedData {
-    return [points.map((p) => p.tMs), points.map((p) => p.value)];
+    return [points.map((p) => p.tMs), points.map((p) => p.value)] as uPlot.AlignedData;
+  }
+
+  // Overlay series joined on the main series' timestamps (null = no sample).
+  function plotData(points: { tMs: number; value: number }[]): uPlot.AlignedData {
+    const x = points.map((p) => p.tMs);
+    const y1 = points.map((p) => p.value);
+    if (!compare || !seriesB) return [x, y1] as uPlot.AlignedData;
+    const byT = new Map(seriesB.points.map((p) => [p.tMs, p.value]));
+    const y2 = x.map((t) => byT.get(t) ?? null);
+    return [x, y1, y2] as uPlot.AlignedData;
   }
 
   function miniOpts(box: HTMLDivElement, data: uPlot.AlignedData): uPlot.Options {
@@ -107,8 +159,7 @@
         {
           stroke: resolveColor("var(--accent)"),
           width: 1,
-          fill: resolveColor("var(--accent)"),
-          fillOpacity: 0.2,
+          fill: withAlpha("var(--accent)", 0.2),
           points: { show: false },
         },
       ],
@@ -142,12 +193,18 @@
     }
   }
 
-  // Main chart.
+  // Main chart. Rebuilt (not just updated) when the overlay toggles, since the
+  // series/axis count changes.
   $effect(() => {
     const points = series?.points ?? [];
     const box = container;
+    const withOverlay = !!compare;
     if (!box) return;
-    const data = alignedData(points);
+    const data = plotData(points);
+    if (plot && plotHasOverlay !== withOverlay) {
+      plot.destroy();
+      plot = null;
+    }
     if (plot) {
       plot.setData(data);
       if (!zoomed && points.length > 0) {
@@ -178,20 +235,41 @@
           ...axisStyle(),
           values: (_u, splits) => splits.map((v) => fmtValue(v)),
         },
+        ...(withOverlay
+          ? [
+              {
+                ...axisStyle(),
+                scale: "y2",
+                side: 1,
+                values: (_u: uPlot, splits: number[]) => splits.map((v) => fmtValueB(v)),
+              },
+            ]
+          : []),
       ],
       series: [
         {},
         {
           stroke: resolveColor("var(--accent)"),
           width: 1.5,
-          fill: resolveColor("var(--accent)"),
-          fillOpacity: 0.08,
+          fill: withAlpha("var(--accent)", 0.08),
           points: { show: false },
           value: (_u, v) => fmtValue(v ?? 0),
         },
+        ...(withOverlay
+          ? [
+              {
+                stroke: resolveColor("var(--amber)"),
+                width: 1.5,
+                points: { show: false },
+                scale: "y2",
+                value: (_u: uPlot, v: number | null) => fmtValueB(v ?? 0),
+              },
+            ]
+          : []),
       ],
     };
     plot = new uPlot(opts, data, box);
+    plotHasOverlay = withOverlay;
     const ro = new ResizeObserver(() => {
       if (container && plot) plot.setSize({ width: container.clientWidth, height: 360 });
     });
@@ -237,6 +315,12 @@
       <option value={m.key}>{m.label}</option>
     {/each}
   </select>
+  <select bind:value={compare} style="min-width: 210px" title="Overlay a second metric on the right axis">
+    <option value="">No overlay</option>
+    {#each metrics as m}
+      <option value={m.key}>Overlay: {m.label}</option>
+    {/each}
+  </select>
   <div class="flex-row">
     {#each ranges as r}
       <button
@@ -253,6 +337,19 @@
   {#if loading}<span class="faint">loading…</span>{/if}
   {#if error}<span style="color: var(--red); font-size: 12.5px">{error}</span>{/if}
 </div>
+
+{#if compare}
+  <div class="flex-row" style="margin: -4px 0 10px; gap: 16px; font-size: 12.5px">
+    <span class="flex-row" style="gap: 6px">
+      <span style="width: 10px; height: 10px; border-radius: 2px; background: var(--accent)"></span>
+      {metricLabel(metric)} <span class="faint">({unitLabel(unitOf)})</span>
+    </span>
+    <span class="flex-row" style="gap: 6px">
+      <span style="width: 10px; height: 10px; border-radius: 2px; background: var(--amber)"></span>
+      {metricLabel(compare)} <span class="faint">({unitLabel(unitOfB)})</span>
+    </span>
+  </div>
+{/if}
 
 {#if series && series.points.length === 0}
   <div class="card faint" style="text-align: center; padding: 60px">

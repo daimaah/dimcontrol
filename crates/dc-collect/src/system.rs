@@ -8,6 +8,7 @@ pub struct SystemCollector {
     sys: System,
     nets: Networks,
     disks: Disks,
+    exe_info: crate::authenticode::ExeInfoCache,
 }
 
 impl SystemCollector {
@@ -16,6 +17,7 @@ impl SystemCollector {
             sys: System::new(),
             nets: Networks::new_with_refreshed_list(),
             disks: Disks::new_with_refreshed_list(),
+            exe_info: crate::authenticode::ExeInfoCache::new(),
         }
     }
 
@@ -34,6 +36,8 @@ impl SystemCollector {
         self.sys.refresh_cpu_all();
         self.sys.refresh_memory();
         self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        // Refill the signature-verification budget and drain queued executables.
+        self.exe_info.begin_tick();
 
         let secs = elapsed.as_secs_f64().max(0.001);
 
@@ -94,6 +98,15 @@ impl SystemCollector {
             .map(|p| {
                 let du = p.disk_usage();
                 let pid = p.pid().as_u32();
+                // Signature verdicts are budget-verified and cached per path;
+                // "unknown" reads back as None until the queue drains.
+                let (signature, publisher) = match p.exe() {
+                    Some(exe) => {
+                        let (sig, pubr) = self.exe_info.lookup(exe);
+                        (sig.map(str::to_string), pubr)
+                    }
+                    None => (None, None),
+                };
                 ProcessInfo {
                     pid,
                     name: p.name().to_string_lossy().into_owned(),
@@ -104,6 +117,8 @@ impl SystemCollector {
                     disk_write_bps: du.written_bytes as f64 / secs,
                     connections: Vec::new(),
                     priority_class: crate::process_priority::get(pid),
+                    signature,
+                    publisher,
                 }
             })
             .collect();

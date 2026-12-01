@@ -6,3 +6,4 @@ app/src-tauri/gen/
 .playwright-mcp/
 *.log
 .history/
+.ds-receipts/

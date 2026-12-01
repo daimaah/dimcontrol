@@ -33,6 +33,11 @@ pub struct ProcessInfo {
     pub connections: Vec<NetConnection>,
     /// Windows priority class, if readable.
     pub priority_class: Option<PriorityClass>,
+    /// Authenticode status of the executable: `valid`, `unsigned` or
+    /// `untrusted` (signature present but fails verification).
+    pub signature: Option<String>,
+    /// CompanyName from the executable's version resource, when present.
+    pub publisher: Option<String>,
 }
 
 /// Windows priority classes, wire format is the lowercase kebab form used in

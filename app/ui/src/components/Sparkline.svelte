@@ -1,7 +1,7 @@
 <script lang="ts">
   import uPlot from "uplot";
   import "uplot/dist/uPlot.min.css";
-  import { resolveColor } from "../lib/format";
+  import { resolveColor, withAlpha } from "../lib/format";
 
   let { values, color = "var(--accent)", height = 44 }: { values: number[]; color?: string; height?: number } = $props();
 
@@ -10,7 +10,7 @@
   let plot: uPlot | null = null;
 
   $effect(() => {
-    const data = [values.map((_, i) => i), values];
+    const data = [values.map((_, i) => i), values] as uPlot.AlignedData;
     const box = container;
     if (plot) {
       plot.setData(data);
@@ -18,10 +18,10 @@
     }
     if (!box) return;
     const stroke = resolveColor(color);
+    const fill = withAlpha(color, 0.12);
     const opts: uPlot.Options = {
       width: Math.max(40, width),
       height,
-      resize: true,
       cursor: { show: false },
       legend: { show: false },
       axes: [{ show: false }, { show: false }],
@@ -41,8 +41,7 @@
         {
           stroke,
           width: 1.5,
-          fill: stroke,
-          fillOpacity: 0.12,
+          fill,
           points: { show: false },
         },
       ],

@@ -114,6 +114,8 @@
     key: string;
     name: string;
     path: string | null;
+    publisher: string | null;
+    signature: string | null;
     cpu: number;
     mem: number;
     conns: number;
@@ -126,6 +128,22 @@
   const historyByApp: Map<string, number[]> = new Map();
   const HISTORY_POINTS = 60;
 
+  // Worst authenticode verdict across a group's instances.
+  function worstSignature(procs: ProcessInfo[]): string | null {
+    const found = procs.map((p) => p.signature).filter((s): s is string => !!s);
+    for (const bad of ["untrusted", "unsigned"]) {
+      if (found.includes(bad)) return bad;
+    }
+    return found[0] ?? null;
+  }
+
+  function sigBadge(sig: string | null): { text: string; color: string } | null {
+    if (sig === "valid") return { text: "✓ Signed", color: "var(--green)" };
+    if (sig === "unsigned") return { text: "⚠ Unsigned", color: "var(--amber)" };
+    if (sig === "untrusted") return { text: "✕ Untrusted", color: "var(--red)" };
+    return null;
+  }
+
   const groups = $derived.by(() => {
     const map = new Map<string, Group>();
     for (const p of ui.processes) {
@@ -133,7 +151,7 @@
       let g = map.get(key);
       if (!g) {
         const base = p.path ? (p.path.split(/[\\/]/).pop() ?? p.name) : p.name;
-        g = { key, name: base, path: p.path ?? null, cpu: 0, mem: 0, conns: 0, count: 0, procs: [], history: [] };
+        g = { key, name: base, path: p.path ?? null, publisher: null, signature: null, cpu: 0, mem: 0, conns: 0, count: 0, procs: [], history: [] };
         map.set(key, g);
       }
       g.cpu += p.cpuUsage;
@@ -141,6 +159,10 @@
       g.conns += p.connections.length;
       g.count += 1;
       g.procs.push(p);
+    }
+    for (const g of map.values()) {
+      g.signature = worstSignature(g.procs);
+      g.publisher = g.procs.find((p) => p.publisher)?.publisher ?? null;
     }
     const arr = [...map.values()];
     for (const g of arr) {
@@ -245,8 +267,19 @@
               {#if g.count > 1}
                 <span class="count-badge" style="margin-left: 6px">×{g.count}</span>
               {/if}
+              {#if sigBadge(g.signature)}
+                <span
+                  style="color: {sigBadge(g.signature)!.color}; margin-left: 6px; font-size: 11.5px"
+                  title="Authenticode: {g.signature}"
+                >
+                  {sigBadge(g.signature)!.text}
+                </span>
+              {/if}
+              {#if g.publisher}
+                <div class="faint" style="font-size: 11.5px">{g.publisher}</div>
+              {/if}
               {#if g.path}
-                <div class="faint" style="font-size: 11px">{g.path}</div>
+                <div class="faint" style="font-size: 11px; opacity: 0.7">{g.path}</div>
               {/if}
             </td>
             <td class="num" style={g.cpu > 20 ? "color: var(--amber)" : ""}>
@@ -371,6 +404,7 @@
       <thead>
         <tr>
           <th onclick={() => setSort("name")}>Name</th>
+          <th class="no-sort">Publisher</th>
           <th class="num" onclick={() => setSort("pid")}>PID</th>
           <th class="num" onclick={() => setSort("cpuUsage")}>CPU</th>
           <th class="num" onclick={() => setSort("memoryBytes")}>Memory</th>
@@ -390,6 +424,21 @@
             style="cursor: pointer"
           >
             <td title={p.path ?? p.name}>{p.name}</td>
+            <td>
+              {#if p.publisher || sigBadge(p.signature)}
+                <span style="font-size: 12px">{p.publisher ?? ""}</span>
+                {#if sigBadge(p.signature)}
+                  <span
+                    style="color: {sigBadge(p.signature)!.color}; margin-left: 6px; font-size: 11.5px"
+                    title="Authenticode: {p.signature}"
+                  >
+                    {sigBadge(p.signature)!.text}
+                  </span>
+                {/if}
+              {:else}
+                <span class="faint">—</span>
+              {/if}
+            </td>
             <td class="num faint">{p.pid}</td>
             <td class="num" style={p.cpuUsage > 20 ? "color: var(--amber)" : ""}>
               {p.cpuUsage.toFixed(1)}%
@@ -448,7 +497,7 @@
           </tr>
           {#if expandedPid === p.pid}
             <tr>
-              <td colspan="10" style="background: var(--bg-soft)">
+              <td colspan="11" style="background: var(--bg-soft)">
                 {#if p.path}
                   <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px">
                     {p.path}
@@ -483,7 +532,7 @@
           {/if}
         {:else}
           <tr>
-            <td colspan="10" class="faint" style="text-align: center; padding: 24px">
+            <td colspan="11" class="faint" style="text-align: center; padding: 24px">
               No processes match “{search}”.
             </td>
           </tr>

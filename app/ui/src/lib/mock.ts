@@ -60,6 +60,29 @@ const processNames: [string, number, number][] = [
 ];
 
 const hosts = ["142.250.74.14", "20.42.65.90", "104.16.132.229", "13.107.42.14"];
+const v6hosts = ["[2607:f8b0:4006:81a::200e]:443", "[20a11:9001:100::6]:443"];
+
+const publishers: [string, string | null][] = [
+  ["chrome.exe", "Google LLC"],
+  ["Code.exe", "Microsoft Corporation"],
+  ["explorer.exe", "Microsoft Corporation"],
+  ["discord.exe", "Discord Inc."],
+  ["svchost.exe", "Microsoft Corporation"],
+  ["steam.exe", "Valve Corporation"],
+  ["DimControl.exe", null], // unsigned dev build
+  ["MsMpEng.exe", "Microsoft Corporation"],
+];
+
+const signatures: (string | null)[] = [
+  "valid",
+  "valid",
+  "valid",
+  "valid",
+  "valid",
+  "valid",
+  "unsigned",
+  "valid",
+];
 
 function mockSnapshot(t: number): Snapshot {
   const wave = (Math.sin(t / 9000) + 1) / 2;
@@ -108,7 +131,7 @@ function mockSnapshot(t: number): Snapshot {
   };
 }
 
-function mockProcesses(snap: Snapshot): ProcessInfo[] {
+function mockProcesses(_snap: Snapshot): ProcessInfo[] {
   return processNames.map(([name, cpu, mem], i) => ({
     pid: 1000 + i * 7,
     name,
@@ -126,9 +149,21 @@ function mockProcesses(snap: Snapshot): ProcessInfo[] {
               remote: `${hosts[i % hosts.length]}:443`,
               state: "ESTABLISHED",
             },
+            ...(i % 6 === 0
+              ? [
+                  {
+                    proto: "tcp" as const,
+                    local: "[fe80::5]:51000",
+                    remote: v6hosts[i % v6hosts.length],
+                    state: "ESTABLISHED",
+                  },
+                ]
+              : []),
           ]
         : [],
     priorityClass: (i % 4 === 0 ? "above-normal" : "normal") as PriorityClass,
+    signature: signatures[i % signatures.length],
+    publisher: publishers[i % publishers.length]?.[1] ?? null,
   }));
 }
 

@@ -68,6 +68,17 @@ export function resolveColor(c: string): string {
   return c;
 }
 
+/// Blend an alpha channel into a `#rrggbb` color (uPlot fills have no
+/// fillOpacity option — bake the alpha into the color instead).
+export function withAlpha(color: string, alpha: number): string {
+  const c = resolveColor(color);
+  if (/^#[0-9a-fA-F]{6}$/.test(c)) {
+    const a = Math.round(Math.min(1, Math.max(0, alpha)) * 255);
+    return `${c}${a.toString(16).padStart(2, "0")}`;
+  }
+  return c;
+}
+
 export function severityColor(sev: string): string {
   switch (sev) {
     case "critical":

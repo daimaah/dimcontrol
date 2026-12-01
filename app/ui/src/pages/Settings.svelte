@@ -65,15 +65,6 @@
       setTimeout(() => (message = ""), 4000);
     }
   }
-
-  function rowToggle(
-    get: () => boolean,
-    set: (v: boolean) => void,
-    label: string,
-    desc: string,
-  ) {
-    return { get, set, label, desc };
-  }
 </script>
 
 <h1 class="page-title">Settings</h1>

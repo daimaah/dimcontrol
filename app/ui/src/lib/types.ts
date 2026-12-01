@@ -36,6 +36,10 @@ export interface ProcessInfo {
   diskWriteBps: number;
   connections: NetConnection[];
   priorityClass: PriorityClass | null;
+  /** Authenticode status of the executable: valid / unsigned / untrusted. */
+  signature: string | null;
+  /** CompanyName from the executable's version resource. */
+  publisher: string | null;
 }
 
 export interface PriorityRule {
@@ -139,6 +143,8 @@ export interface AlertEvent {
   title: string;
   message: string;
   acknowledged: boolean;
+  /** Present on startup alerts and connection alerts (may be null). */
+  appPath?: string | null;
 }
 
 export type MetricUnit = "percent" | "bytes" | "bytespersec" | "celsius";

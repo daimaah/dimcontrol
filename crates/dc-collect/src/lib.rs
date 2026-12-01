@@ -3,6 +3,7 @@
 //! Each collector degrades gracefully: missing hardware/drivers simply means
 //! the corresponding snapshot fields stay empty (no errors surfaced to the UI).
 
+pub mod authenticode;
 pub mod battery;
 pub mod gpu;
 pub mod netstat;

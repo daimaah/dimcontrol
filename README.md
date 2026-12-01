@@ -15,7 +15,9 @@ no accounts, no telemetry, no cloud.
 - **Live monitoring** — CPU (overall + per-core usage & clocks), memory & commit
   charge, per-volume disk capacity, system-wide disk throughput, network rates
 - **Processes** — sortable live process table with per-process CPU, memory, disk
-  I/O and TCP/UDP connections; end task from the UI
+  I/O, TCP/UDP connections (IPv4 + IPv6), Authenticode signature badges
+  (embedded *and* catalog-signed binaries) and the publisher from each
+  executable's version resource; end task from the UI
 - **GPU** — NVIDIA via NVML (utilization, VRAM, temperature); any vendor via
   Windows GPU-engine performance counters + DXGI adapter info
 - **Temperatures** — via WMI thermal zones where your firmware exposes them;
@@ -93,7 +95,6 @@ counters, one without WMI thermal zones shows no temperature charts.
   avoids that trade-off; see ROADMAP for the planned approach.
 - Per-process network throughput is not measured yet (connections are listed,
   bytes/sec is system-wide). Planned via ETW in phase 2.
-- IPv6 connection tables are not shown in the process drawer yet.
 
 ## License
 
