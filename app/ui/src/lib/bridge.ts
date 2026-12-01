@@ -38,8 +38,8 @@ export async function initBridge(): Promise<void> {
   });
 
   const [settings, paused, snapshot, processes, events] = await Promise.all([
-    cmd<Settings>("settings_get"),
-    cmd<boolean>("is_paused"),
+    cmd<Settings>("settings_get").catch(() => null),
+    cmd<boolean>("is_paused").catch(() => false),
     cmd<Snapshot>("snapshot").catch(() => null),
     cmd<ProcessInfo[]>("processes").catch(() => []),
     cmd<AlertEvent[]>("events_list", { limit: 200 }).catch(() => []),

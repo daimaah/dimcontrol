@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { cmd } from "../lib/bridge";
   import { ui } from "../lib/stores.svelte";
   import { fmtDateTime, severityColor, timeAgo } from "../lib/format";
@@ -6,6 +7,7 @@
 
   let unackedOnly = $state(false);
   let working = $state(false);
+  let whitelisted = $state<string[]>([]);
 
   const visible = $derived(unackedOnly ? ui.events.filter((e) => !e.acknowledged) : ui.events);
 
@@ -37,6 +39,31 @@
       working = false;
     }
   }
+
+  async function whitelist(path: string, evId: number): Promise<void> {
+    working = true;
+    try {
+      await cmd("startup_whitelist_add", { appPath: path });
+      whitelisted = [...whitelisted, path.toLowerCase()];
+      ui.events = ui.events.map((e) => (e.id === evId ? { ...e, acknowledged: true } : e));
+      await cmd("events_ack", { id: evId });
+    } finally {
+      working = false;
+    }
+  }
+
+  function whitelistable(ev: AlertEvent): boolean {
+    return (
+      ev.kind === "startup-change" &&
+      !!ev.appPath &&
+      !whitelisted.includes(ev.appPath.toLowerCase())
+    );
+  }
+
+  onMount(async () => {
+    const list = await cmd<{ appPath: string }[]>("startup_whitelist_list").catch(() => []);
+    whitelisted = list.map((e) => e.appPath.toLowerCase());
+  });
 </script>
 
 <h1 class="page-title">Events</h1>
@@ -64,6 +91,16 @@
           <span class="chip">{kindLabel(ev.kind)}</span>
           <span>{fmtDateTime(ev.timestampMs)}</span>
           <span>{timeAgo(ev.timestampMs)}</span>
+          {#if whitelistable(ev)}
+            <button
+              class="btn primary"
+              style="padding: 2px 10px; font-size: 11.5px"
+              disabled={working}
+              onclick={() => whitelist(ev.appPath!, ev.id)}
+            >
+              Whitelist app
+            </button>
+          {/if}
           {#if ev.acknowledged}
             <span class="faint">acknowledged</span>
           {:else}

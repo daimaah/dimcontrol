@@ -5,6 +5,7 @@
 mod commands;
 mod firewall;
 mod priority;
+mod startup;
 mod state;
 mod tray;
 
@@ -46,6 +47,10 @@ fn main() {
             priority::set_process_priority,
             priority::priority_rules,
             priority::set_priority_rule,
+            startup::startup_whitelist_list,
+            startup::startup_whitelist_add,
+            startup::startup_whitelist_remove,
+            startup::startup_whitelist_seed,
         ])
         .setup(|app| {
             let app_state = state::init(app.handle())?;

@@ -4,7 +4,7 @@
 
 use dc_alerts::AlertEngine;
 use dc_core::{gpu_key, temp_key, AlertEvent, IoInfo, MinuteRow, Settings, Snapshot, Tick};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,6 +14,9 @@ use crate::{battery, gpu, netstat, pdh, system, temps};
 
 pub struct Sampler {
     settings: Arc<RwLock<Settings>>,
+    /// Lowercased whitelisted startup executables, shared with the app layer
+    /// (which updates it when the user edits the whitelist).
+    startup_whitelist: Arc<RwLock<HashSet<String>>>,
     paused: Arc<AtomicBool>,
     tick_tx: watch::Sender<Arc<Tick>>,
     alert_tx: mpsc::Sender<AlertEvent>,
@@ -65,6 +68,7 @@ impl Sampler {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         settings: Arc<RwLock<Settings>>,
+        startup_whitelist: Arc<RwLock<HashSet<String>>>,
         paused: Arc<AtomicBool>,
         tick_tx: watch::Sender<Arc<Tick>>,
         alert_tx: mpsc::Sender<AlertEvent>,
@@ -72,6 +76,7 @@ impl Sampler {
     ) -> Self {
         Self {
             settings,
+            startup_whitelist,
             paused,
             tick_tx,
             alert_tx,
@@ -84,7 +89,7 @@ impl Sampler {
         let pdh_mon = pdh::PdhMon::new();
         let mut gpu_collector = gpu::GpuCollector::new();
         let mut temp_collector = temps::TempCollector::new();
-        let mut engine = AlertEngine::new(self.settings.clone());
+        let mut engine = AlertEngine::new(self.settings.clone(), self.startup_whitelist.clone());
 
         let mut aggs: HashMap<String, MinuteAgg> = HashMap::new();
         let mut current_minute = 0i64;

@@ -29,4 +29,8 @@ pub struct AlertEvent {
     pub title: String,
     pub message: String,
     pub acknowledged: bool,
+    /// Executable path the alert is about, when there is one — lets the UI
+    /// offer one-click actions (e.g. "whitelist this startup item").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_path: Option<String>,
 }

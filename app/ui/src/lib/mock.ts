@@ -11,6 +11,7 @@ import type {
   SeriesResponse,
   Settings,
   Snapshot,
+  WhitelistEntry,
 } from "./types";
 
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
@@ -265,6 +266,16 @@ export function mockCmd(name: string, args?: Record<string, any>): Promise<any> 
       }
       return Promise.resolve(mockPriorityRules);
     }
+    case "startup_whitelist_list":
+      return Promise.resolve([
+        { appPath: "C:\\program files\\onedrive.exe", addedMs: Date.now() - 3_600_000 },
+      ] satisfies WhitelistEntry[]);
+    case "startup_whitelist_add":
+      return Promise.resolve();
+    case "startup_whitelist_remove":
+      return Promise.resolve();
+    case "startup_whitelist_seed":
+      return Promise.resolve(7);
     case "app_info":
       return Promise.resolve({ version: "0.1.0-mock", paused });
     default:

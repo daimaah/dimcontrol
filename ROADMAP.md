@@ -28,7 +28,14 @@ open source.
       "priority pinning" rules re-apply automatically every 2 s by polling
       (no admin-only process-start watcher needed), so new launches of a
       pinned executable get the pinned class within seconds.
-- [ ] **Application whitelist** — alert/notify when an unknown exe starts.
+- [x] **Startup whitelist** — new autostart items alert as "Unknown startup
+      item" unless the executable is on the user-managed whitelist
+      (Settings → Startup whitelist, with a "trust all current items"
+      seeder; Events page offers a one-click Whitelist button). Whitelisted
+      additions stay Info-level.
+- [ ] **Execution whitelist** — alert when an executable not seen before
+      starts running (broader than the startup whitelist; needs a
+      first-seen process baseline and tuning to stay useful).
 - [ ] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`).
 - [ ] IPv6 connection tables.
 - [ ] Full CPU package temperatures — requires a signed kernel driver; planned

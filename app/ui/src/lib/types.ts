@@ -178,6 +178,11 @@ export interface Settings {
   alerts: AlertSettings;
 }
 
+export interface WhitelistEntry {
+  appPath: string;
+  addedMs: number;
+}
+
 export interface FirewallRule {
   appPath: string;
   blocked: boolean;

@@ -2,6 +2,7 @@
 
 use dc_core::{AlertEvent, MinuteRow, Settings, Tick};
 use dc_store::Store;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
@@ -13,6 +14,9 @@ use crate::tray::TRAY_ID;
 
 pub struct AppState {
     pub settings: Arc<RwLock<Settings>>,
+    /// Lowercased whitelisted startup executables — shared with the sampler's
+    /// alert engine and updated by the whitelist commands.
+    pub startup_whitelist: Arc<RwLock<HashSet<String>>>,
     pub paused: Arc<AtomicBool>,
     pub store: Arc<Mutex<Store>>,
     pub tick_rx: watch::Receiver<Arc<Tick>>,
@@ -29,6 +33,19 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
         Store::open(&data_dir.join("history.db")).map_err(|e| format!("open history db: {e}"))?,
     ));
     let paused = Arc::new(AtomicBool::new(false));
+    let startup_whitelist = {
+        let entries = store
+            .lock()
+            .map_err(|e| format!("open store: {e}"))?
+            .whitelist_list()
+            .unwrap_or_default();
+        Arc::new(RwLock::new(
+            entries
+                .into_iter()
+                .map(|e| e.app_path)
+                .collect::<HashSet<String>>(),
+        ))
+    };
 
     let (tick_tx, tick_rx) = watch::channel(Arc::new(Tick::default()));
     let (alert_tx, alert_rx) = mpsc::channel::<AlertEvent>(256);
@@ -37,6 +54,7 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
     tauri::async_runtime::spawn(
         dc_collect::Sampler::new(
             settings.clone(),
+            startup_whitelist.clone(),
             paused.clone(),
             tick_tx,
             alert_tx,
@@ -58,6 +76,7 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
 
     Ok(AppState {
         settings,
+        startup_whitelist,
         paused,
         store,
         tick_rx,

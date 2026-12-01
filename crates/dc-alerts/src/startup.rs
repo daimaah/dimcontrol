@@ -69,6 +69,28 @@ pub fn display(item: &str) -> String {
     }
 }
 
+/// Best-effort extraction of the executable path from a startup item's
+/// command line (registry value or startup-folder file name). Returns `None`
+/// for empty values and non-executable entries.
+pub fn extract_exe(item: &str) -> Option<String> {
+    let value = item.split(SEPARATOR).nth(2)?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let token = if let Some(rest) = value.strip_prefix('"') {
+        rest.split('"').next()?.to_string()
+    } else {
+        value.split_whitespace().next()?.to_string()
+    };
+    let lower = token.to_lowercase();
+    let executable = [
+        ".exe", ".bat", ".cmd", ".vbs", ".ps1", ".scr", ".lnk", ".jar", ".hta",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    executable.then_some(token)
+}
+
 fn startup_folder(common: bool) -> Option<PathBuf> {
     let base = if common {
         std::env::var("ProgramData").ok()?
@@ -86,5 +108,21 @@ mod tests {
         assert_eq!(plain, "notepad.lnk (User Startup)");
         let valued = super::display("HKCU Run\u{1f}OneDrive\u{1f}C:\\od.exe");
         assert_eq!(valued, "OneDrive (HKCU Run): C:\\od.exe");
+    }
+
+    #[test]
+    fn extract_exe_handles_quoted_and_bare_paths() {
+        let quoted = super::extract_exe(
+            "HKCU Run\u{1f}OneDrive\u{1f}\"C:\\Program Files\\od.exe\" /background",
+        );
+        assert_eq!(quoted.as_deref(), Some(r"C:\Program Files\od.exe"));
+        let bare = super::extract_exe("HKLM Run\u{1f}X\u{1f}C:\\tools\\tool.exe -q");
+        assert_eq!(bare.as_deref(), Some(r"C:\tools\tool.exe"));
+        // Folder items only give us a .lnk name whose target we cannot resolve
+        // cheaply — None means the alert treats them as unknown (safe).
+        let lnk = super::extract_exe("User Startup\u{1f}app.lnk\u{1f}");
+        assert_eq!(lnk, None);
+        let empty = super::extract_exe("Common Startup\u{1f}file.txt\u{1f}");
+        assert_eq!(empty, None);
     }
 }

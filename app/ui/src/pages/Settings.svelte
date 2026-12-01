@@ -1,18 +1,51 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { cmd } from "../lib/bridge";
   import { ui } from "../lib/stores.svelte";
-  import type { Settings } from "../lib/types";
+  import { fmtDateTime } from "../lib/format";
+  import type { Settings, WhitelistEntry } from "../lib/types";
 
   let draft = $state<Settings | null>(null);
   let saving = $state(false);
   let message = $state("");
   let isError = $state(false);
+  let whitelist = $state<WhitelistEntry[]>([]);
+  let seeding = $state(false);
 
   $effect(() => {
+    // $state proxies cannot pass through structuredClone — JSON-clone instead.
     if (ui.settings && !draft) {
-      draft = structuredClone(ui.settings);
+      draft = JSON.parse(JSON.stringify(ui.settings));
     }
   });
+
+  async function loadWhitelist(): Promise<void> {
+    whitelist = await cmd<WhitelistEntry[]>("startup_whitelist_list").catch(() => []);
+  }
+  onMount(() => {
+    loadWhitelist();
+  });
+
+  async function removeWhitelistEntry(path: string): Promise<void> {
+    await cmd("startup_whitelist_remove", { appPath: path }).catch(() => {});
+    await loadWhitelist();
+  }
+
+  async function seedWhitelist(): Promise<void> {
+    seeding = true;
+    try {
+      const n = await cmd<number>("startup_whitelist_seed");
+      await loadWhitelist();
+      message = `Whitelisted ${n} current startup item(s).`;
+      isError = false;
+    } catch (e) {
+      message = String(e);
+      isError = true;
+    } finally {
+      seeding = false;
+      setTimeout(() => (message = ""), 4000);
+    }
+  }
 
   async function save(): Promise<void> {
     if (!draft) return;
@@ -21,7 +54,7 @@
     try {
       const saved = await cmd<Settings>("settings_set", { settings: draft });
       ui.settings = saved;
-      draft = structuredClone(saved);
+      draft = JSON.parse(JSON.stringify(saved));
       isError = false;
       message = "Settings saved.";
     } catch (e) {
@@ -150,6 +183,50 @@
         </div>
         <input type="number" min="10" max="3600" step="10" bind:value={draft.alerts.sustainedSecs} style="width: 90px" />
       </div>
+    </div>
+
+    <div class="settings-section">
+      <h3>Startup whitelist</h3>
+      <div class="setting-desc" style="margin-bottom: 10px">
+        Executables on this list may be added to autostart without raising an
+        "unknown startup item" alert. Anything else that registers itself in
+        Run keys or startup folders triggers a warning on the Events page.
+      </div>
+      {#if whitelist.length > 0}
+        <table style="font-size: 12.5px; margin-bottom: 10px">
+          <thead>
+            <tr>
+              <th class="no-sort">Executable path</th>
+              <th class="no-sort">Whitelisted since</th>
+              <th class="no-sort num">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each whitelist as entry (entry.appPath)}
+              <tr>
+                <td style="user-select: text">{entry.appPath}</td>
+                <td class="faint">{fmtDateTime(entry.addedMs)}</td>
+                <td class="num">
+                  <button
+                    class="btn"
+                    style="padding: 2px 10px; font-size: 12px"
+                    onclick={() => removeWhitelistEntry(entry.appPath)}
+                  >
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <div class="faint" style="padding: 10px 0">
+          Empty — new startup items will always raise warnings.
+        </div>
+      {/if}
+      <button class="btn" disabled={seeding} onclick={seedWhitelist}>
+        {seeding ? "Whitelisting…" : "Trust all current startup items"}
+      </button>
     </div>
 
     <div class="flex-row">

@@ -2,6 +2,7 @@
 
 use dc_core::{
     AlertEvent, AlertKind, FirewallRule, MinuteRow, Point, PriorityClass, PriorityRule, Severity,
+    WhitelistEntry,
 };
 use rusqlite::{params, Connection};
 use std::path::Path;
@@ -34,6 +35,10 @@ CREATE TABLE IF NOT EXISTS priority_rules (
     app_path  TEXT PRIMARY KEY,
     priority  TEXT NOT NULL,
     updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS startup_whitelist (
+    app_path  TEXT PRIMARY KEY,
+    added_ms INTEGER NOT NULL
 );
 ";
 
@@ -87,6 +92,9 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
+        // Migration for databases created before the app_path column existed.
+        // Errors are ignored: a duplicate-column error simply means it is done.
+        let _ = conn.execute_batch("ALTER TABLE events ADD COLUMN app_path TEXT;");
         Ok(Self { conn })
     }
 
@@ -137,13 +145,15 @@ impl Store {
 
     pub fn insert_event(&self, ev: &AlertEvent) -> rusqlite::Result<u64> {
         self.conn.execute(
-            "INSERT INTO events (ts, kind, severity, title, message, ack) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            "INSERT INTO events (ts, kind, severity, title, message, ack, app_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
             params![
                 ev.timestamp_ms,
                 kind_to_str(ev.kind),
                 sev_to_str(ev.severity),
                 ev.title,
-                ev.message
+                ev.message,
+                ev.app_path
             ],
         )?;
         Ok(self.conn.last_insert_rowid() as u64)
@@ -151,9 +161,9 @@ impl Store {
 
     pub fn events(&self, unacked_only: bool, limit: u32) -> rusqlite::Result<Vec<AlertEvent>> {
         let sql = if unacked_only {
-            "SELECT id, ts, kind, severity, title, message, ack FROM events WHERE ack = 0 ORDER BY id DESC LIMIT ?1"
+            "SELECT id, ts, kind, severity, title, message, ack, app_path FROM events WHERE ack = 0 ORDER BY id DESC LIMIT ?1"
         } else {
-            "SELECT id, ts, kind, severity, title, message, ack FROM events ORDER BY id DESC LIMIT ?1"
+            "SELECT id, ts, kind, severity, title, message, ack, app_path FROM events ORDER BY id DESC LIMIT ?1"
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![limit.max(1)], |row| {
@@ -165,6 +175,7 @@ impl Store {
                 title: row.get(4)?,
                 message: row.get(5)?,
                 acknowledged: row.get::<_, i64>(6)? != 0,
+                app_path: row.get(7)?,
             })
         })?;
         rows.collect()
@@ -268,6 +279,43 @@ impl Store {
         })?;
         rows.collect()
     }
+
+    /// Whitelist one startup executable (idempotent).
+    pub fn whitelist_add(&self, app_path: &str, added_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO startup_whitelist (app_path, added_ms) VALUES (?1, ?2)",
+            params![app_path.to_lowercase(), added_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn whitelist_remove(&self, app_path: &str) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM startup_whitelist WHERE app_path = ?1",
+            params![app_path.to_lowercase()],
+        )
+    }
+
+    /// Whitelisted startup executables (lowercased), oldest first.
+    pub fn whitelist_list(&self) -> rusqlite::Result<Vec<WhitelistEntry>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT app_path, added_ms FROM startup_whitelist ORDER BY added_ms")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(WhitelistEntry {
+                app_path: row.get(0)?,
+                added_ms: row.get(1)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn whitelist_contains(&self, app_path: &str) -> rusqlite::Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT 1 FROM startup_whitelist WHERE app_path = ?1 LIMIT 1")?;
+        stmt.exists(params![app_path.to_lowercase()])
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +370,7 @@ mod tests {
             title: "New network connection".into(),
             message: "chrome.exe connected to 1.2.3.4".into(),
             acknowledged: false,
+            app_path: Some(r"C:\apps\chrome.exe".into()),
         };
         let id = s.insert_event(&ev).unwrap();
         assert_eq!(id, 1);
@@ -329,6 +378,7 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].kind, AlertKind::NewConnection);
         assert_eq!(list[0].severity, Severity::Warning);
+        assert_eq!(list[0].app_path.as_deref(), Some(r"C:\apps\chrome.exe"));
 
         s.ack_event(1).unwrap();
         assert!(s.events(true, 10).unwrap().is_empty());

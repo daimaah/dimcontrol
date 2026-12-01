@@ -8,7 +8,7 @@
 //! - sustained high CPU / memory
 
 mod hosts;
-mod startup;
+pub mod startup;
 
 use dc_core::{AlertEvent, AlertKind, ProcessInfo, Settings, Severity, Snapshot};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -22,6 +22,9 @@ const STARTUP_SCAN_EVERY_TICKS: u64 = 15;
 
 pub struct AlertEngine {
     settings: Arc<RwLock<Settings>>,
+    /// Lowercased executable paths the user has approved. Startup items whose
+    /// extracted exe is NOT here alert as "unknown".
+    whitelist: Arc<RwLock<HashSet<String>>>,
     hosts_rx: Option<mpsc::Receiver<(u64, i64)>>,
     _watcher: Option<notify::RecommendedWatcher>,
     seen_conns: HashSet<(String, String)>,
@@ -39,10 +42,11 @@ pub struct AlertEngine {
 }
 
 impl AlertEngine {
-    pub fn new(settings: Arc<RwLock<Settings>>) -> Self {
+    pub fn new(settings: Arc<RwLock<Settings>>, whitelist: Arc<RwLock<HashSet<String>>>) -> Self {
         let (hosts_rx, watcher) = hosts::spawn_watcher();
         Self {
             settings,
+            whitelist,
             hosts_rx,
             _watcher: watcher,
             seen_conns: HashSet::new(),
@@ -80,18 +84,27 @@ impl AlertEngine {
         }
         if cfg.startup_changes && self.tick.is_multiple_of(STARTUP_SCAN_EVERY_TICKS) {
             let items = startup::scan();
-            for (added, display) in self.diff_startup(items) {
-                let (title, severity) = if added {
-                    ("Startup item added", Severity::Warning)
-                } else {
-                    ("Startup item removed", Severity::Info)
-                };
+            let whitelist = self.whitelist.read().map(|w| w.clone()).unwrap_or_default();
+            for (added, display, exe) in self.diff_startup(items) {
+                if !added {
+                    out.push(make_event(
+                        now_ms,
+                        AlertKind::StartupChange,
+                        Severity::Info,
+                        "Startup item removed",
+                        display,
+                        None,
+                    ));
+                    continue;
+                }
+                let (severity, title, note) = classify_startup_add(&exe, &whitelist);
                 out.push(make_event(
                     now_ms,
                     AlertKind::StartupChange,
                     severity,
                     title,
-                    display,
+                    format!("{display} — {note}"),
+                    exe,
                 ));
             }
         }
@@ -124,6 +137,7 @@ impl AlertEngine {
                     Severity::Warning,
                     "Hosts file changed",
                     format!("{} was modified.", hosts::HOSTS_PATH),
+                    None,
                 ));
             }
         }
@@ -167,6 +181,7 @@ impl AlertEngine {
                 Severity::Info,
                 "New network connection",
                 format!("{app} connected to {host}"),
+                Some(ident.clone()),
             ));
         }
     }
@@ -201,6 +216,7 @@ impl AlertEngine {
                 severity,
                 "High temperature",
                 format!("{} is running at {:.0} °C", t.label, t.celsius),
+                None,
             ));
         }
     }
@@ -233,6 +249,7 @@ impl AlertEngine {
                         "CPU usage averaged {:.0}% over the last {} s",
                         avg, cfg.sustained_secs
                     ),
+                    None,
                 ));
             }
         }
@@ -256,14 +273,15 @@ impl AlertEngine {
                         "Memory usage averaged {:.0}% over the last {} s",
                         avg, cfg.sustained_secs
                     ),
+                    None,
                 ));
             }
         }
     }
 
     /// Diff a fresh startup-item scan against the baseline.
-    /// Returns `(added, display_text)` pairs.
-    fn diff_startup(&mut self, items: Vec<String>) -> Vec<(bool, String)> {
+    /// Returns `(added, display_text, extracted_exe)` triples.
+    fn diff_startup(&mut self, items: Vec<String>) -> Vec<(bool, String, Option<String>)> {
         let current: HashSet<String> = items.into_iter().collect();
         if !self.startup_done {
             self.startup_baseline = current;
@@ -272,10 +290,10 @@ impl AlertEngine {
         }
         let mut out = Vec::new();
         for item in current.difference(&self.startup_baseline) {
-            out.push((true, startup::display(item)));
+            out.push((true, startup::display(item), startup::extract_exe(item)));
         }
         for item in self.startup_baseline.difference(&current) {
-            out.push((false, startup::display(item)));
+            out.push((false, startup::display(item), startup::extract_exe(item)));
         }
         self.startup_baseline = current;
         out
@@ -287,12 +305,34 @@ fn is_local_host(host: &str) -> bool {
     h == "::1" || h == "::" || h == "0.0.0.0" || h.starts_with("127.") || h.starts_with("169.254.")
 }
 
+/// Severity + wording for a newly added startup item, based on whitelist
+/// membership of its extracted executable path.
+fn classify_startup_add(
+    exe: &Option<String>,
+    whitelist: &HashSet<String>,
+) -> (Severity, &'static str, &'static str) {
+    let known = exe
+        .as_ref()
+        .map(|e| whitelist.contains(&e.to_lowercase()))
+        .unwrap_or(false);
+    if known {
+        (Severity::Info, "Startup item added", "whitelisted.")
+    } else {
+        (
+            Severity::Warning,
+            "Unknown startup item",
+            "not on your startup whitelist.",
+        )
+    }
+}
+
 fn make_event(
     now_ms: i64,
     kind: AlertKind,
     severity: Severity,
     title: &str,
     message: impl Into<String>,
+    app_path: Option<String>,
 ) -> AlertEvent {
     AlertEvent {
         id: 0,
@@ -302,6 +342,7 @@ fn make_event(
         title: title.to_string(),
         message: message.into(),
         acknowledged: false,
+        app_path,
     }
 }
 
@@ -313,7 +354,10 @@ mod tests {
     };
 
     fn engine() -> AlertEngine {
-        AlertEngine::new(Arc::new(RwLock::new(Settings::default())))
+        AlertEngine::new(
+            Arc::new(RwLock::new(Settings::default())),
+            Arc::new(RwLock::new(HashSet::new())),
+        )
     }
 
     fn snap(cpu: f32, mem_pct: f32) -> Snapshot {
@@ -382,19 +426,39 @@ mod tests {
     fn startup_diff_reports_add_and_remove() {
         let mut e = engine();
         assert!(e
-            .diff_startup(vec!["HKCU Run\u{1f}OneDrive\u{1f}x".into()])
+            .diff_startup(vec!["HKCU Run\u{1f}OneDrive\u{1f}C:\\od.exe".into()])
             .is_empty());
         let adds = e.diff_startup(vec![
-            "HKCU Run\u{1f}OneDrive\u{1f}x".into(),
-            "HKLM Run\u{1f}Evil\u{1f}y".into(),
+            "HKCU Run\u{1f}OneDrive\u{1f}C:\\od.exe".into(),
+            "HKLM Run\u{1f}Evil\u{1f}C:\\evil\\evil.exe".into(),
         ]);
         assert_eq!(adds.len(), 1);
         assert!(adds[0].0);
         assert!(adds[0].1.contains("Evil"));
-        let removes = e.diff_startup(vec!["HKLM Run\u{1f}Evil\u{1f}y".into()]);
+        assert_eq!(adds[0].2.as_deref(), Some(r"C:\evil\evil.exe"));
+        let removes = e.diff_startup(vec!["HKLM Run\u{1f}Evil\u{1f}C:\\evil\\evil.exe".into()]);
         assert_eq!(removes.len(), 1);
         assert!(!removes[0].0);
         assert!(removes[0].1.contains("OneDrive"));
+    }
+
+    #[test]
+    fn startup_add_severity_depends_on_whitelist() {
+        let wl: HashSet<String> = [r"c:\program files\onedrive.exe".to_string()].into();
+
+        let known = Some(r"C:\Program Files\OneDrive.exe".to_string());
+        let (sev, title, _) = super::classify_startup_add(&known, &wl);
+        assert_eq!(sev, Severity::Info);
+        assert_eq!(title, "Startup item added");
+
+        let unknown = Some(r"C:\evil\evil.exe".to_string());
+        let (sev, title, _) = super::classify_startup_add(&unknown, &wl);
+        assert_eq!(sev, Severity::Warning);
+        assert_eq!(title, "Unknown startup item");
+
+        // No extractable exe → treated as unknown.
+        let (sev, _, _) = super::classify_startup_add(&None, &wl);
+        assert_eq!(sev, Severity::Warning);
     }
 
     #[test]

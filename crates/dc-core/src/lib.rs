@@ -10,6 +10,7 @@ pub mod history;
 pub mod metrics;
 pub mod process;
 pub mod snapshot;
+pub mod startup;
 
 pub use config::{AlertSettings, Settings};
 pub use events::{AlertEvent, AlertKind, Severity};
@@ -20,6 +21,7 @@ pub use process::{NetConnection, PriorityClass, PriorityRule, ProcessInfo, Proto
 pub use snapshot::{
     BatteryInfo, CpuInfo, DiskInfo, GpuInfo, IoInfo, MemoryInfo, NetInfo, Snapshot, TempSample,
 };
+pub use startup::WhitelistEntry;
 
 #[cfg(test)]
 mod tests {
@@ -49,9 +51,11 @@ mod tests {
             title: "t".into(),
             message: "m".into(),
             acknowledged: false,
+            app_path: Some("x".into()),
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.contains("timestampMs"));
         assert!(json.contains("new-connection"));
+        assert!(json.contains("appPath"));
     }
 }
