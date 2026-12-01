@@ -3,6 +3,7 @@
   import { cmd } from "../lib/bridge";
   import { ui } from "../lib/stores.svelte";
   import { fmtBytes, fmtBps, fmtDateTime } from "../lib/format";
+  import Sparkline from "../components/Sparkline.svelte";
   import {
     PRIORITY_CLASSES,
     type PriorityClass,
@@ -11,9 +12,11 @@
   } from "../lib/types";
 
   let search = $state("");
+  let grouped = $state(true);
   let sortKey = $state<keyof ProcessInfo>("cpuUsage");
   let sortDir = $state<1 | -1>(-1);
   let expandedPid = $state<number | null>(null);
+  let expandedGroup = $state<string | null>(null);
   let ending = $state<number | null>(null);
   let error = $state("");
   let notice = $state("");
@@ -105,6 +108,63 @@
     return copy;
   });
 
+  // ---- per-application grouping (AppControl-style) ----
+
+  interface Group {
+    key: string;
+    name: string;
+    path: string | null;
+    cpu: number;
+    mem: number;
+    conns: number;
+    count: number;
+    procs: ProcessInfo[];
+    history: number[];
+  }
+
+  // Rolling per-app CPU history, fed from each processes tick.
+  const historyByApp: Map<string, number[]> = new Map();
+  const HISTORY_POINTS = 60;
+
+  const groups = $derived.by(() => {
+    const map = new Map<string, Group>();
+    for (const p of ui.processes) {
+      const key = (p.path ?? `name:${p.name}`).toLowerCase();
+      let g = map.get(key);
+      if (!g) {
+        const base = p.path ? (p.path.split(/[\\/]/).pop() ?? p.name) : p.name;
+        g = { key, name: base, path: p.path ?? null, cpu: 0, mem: 0, conns: 0, count: 0, procs: [], history: [] };
+        map.set(key, g);
+      }
+      g.cpu += p.cpuUsage;
+      g.mem += p.memoryBytes;
+      g.conns += p.connections.length;
+      g.count += 1;
+      g.procs.push(p);
+    }
+    const arr = [...map.values()];
+    for (const g of arr) {
+      let h = historyByApp.get(g.key);
+      if (!h) {
+        h = [];
+        historyByApp.set(g.key, h);
+      }
+      h.push(g.cpu);
+      if (h.length > HISTORY_POINTS) h.shift();
+      g.history = h;
+    }
+    arr.sort((a, b) => b.cpu - a.cpu);
+    return arr;
+  });
+
+  const visibleGroups = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter(
+      (g) => g.name.toLowerCase().includes(q) || (g.path ?? "").toLowerCase().includes(q),
+    );
+  });
+
   function setSort(key: keyof ProcessInfo): void {
     if (sortKey === key) {
       sortDir = sortDir === 1 ? -1 : 1;
@@ -143,6 +203,15 @@
     bind:value={search}
     style="width: 320px"
   />
+  <button
+    class="btn"
+    class:primary={grouped}
+    title="Aggregate processes that share the same executable"
+    onclick={() => (grouped = !grouped)}
+  >
+    {grouped ? " Grouped by app" : "Flat list"}
+  </button>
+  <span class="spacer"></span>
   {#if error}
     <span style="color: var(--red); font-size: 12.5px">{error}</span>
   {/if}
@@ -151,131 +220,278 @@
   {/if}
 </div>
 
-<div class="card" style="padding: 0; overflow: auto; max-height: calc(100vh - 210px)">
-  <table>
-    <thead>
-      <tr>
-        <th onclick={() => setSort("name")}>Name</th>
-        <th class="num" onclick={() => setSort("pid")}>PID</th>
-        <th class="num" onclick={() => setSort("cpuUsage")}>CPU</th>
-        <th class="num" onclick={() => setSort("memoryBytes")}>Memory</th>
-        <th class="num" onclick={() => setSort("diskReadBps")}>Disk R</th>
-        <th class="num" onclick={() => setSort("diskWriteBps")}>Disk W</th>
-        <th class="no-sort num">Net</th>
-        <th class="no-sort">Priority</th>
-        <th class="no-sort"></th>
-        <th class="no-sort"></th>
-      </tr>
-    </thead>
-    <tbody>
-      {#each filtered as p (p.pid)}
-        <tr
-          class:expanded={expandedPid === p.pid}
-          onclick={() => (expandedPid = expandedPid === p.pid ? null : p.pid)}
-          style="cursor: pointer"
-        >
-          <td title={p.path ?? p.name}>{p.name}</td>
-          <td class="num faint">{p.pid}</td>
-          <td class="num" style={p.cpuUsage > 20 ? "color: var(--amber)" : ""}>
-            {p.cpuUsage.toFixed(1)}%
-          </td>
-          <td class="num">
-            {fmtBytes(p.memoryBytes)}
-            <span class="faint">{((100 * p.memoryBytes) / totalMem).toFixed(1)}%</span>
-          </td>
-          <td class="num faint">{fmtBps(p.diskReadBps)}</td>
-          <td class="num faint">{fmtBps(p.diskWriteBps)}</td>
-          <td class="num faint">{p.connections.length || ""}</td>
-          <td>
-            <select
-              style="padding: 2px 6px; font-size: 11.5px"
-              disabled={prioBusy !== null}
-              value={sel[p.pid] ?? p.priorityClass ?? "normal"}
-              onchange={(e) => setPriority(p, e.currentTarget.value as PriorityClass)}
-            >
-              {#each PRIORITY_CLASSES as c}
-                <option value={c.value}>{c.label}</option>
-              {/each}
-            </select>
-          </td>
-          <td>
-            {#if p.path}
-              <button
-                class="btn"
-                class:primary={isPinned(p.path)}
-                style="padding: 2px 8px; font-size: 12px"
-                title={isPinned(p.path)
-                  ? "Pinned — click to remove the pinning rule"
-                  : "Pin this priority class: re-applied on every launch"}
-                disabled={prioBusy !== null}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  togglePin(p);
-                }}
-              >
-                {isPinned(p.path) ? "📌 Pinned" : "📌 Pin"}
-              </button>
-            {/if}
-          </td>
-          <td class="num">
-            <button
-              class="btn danger"
-              style="padding: 3px 10px; font-size: 12px"
-              disabled={ending === p.pid}
-              onclick={(e) => {
-                e.stopPropagation();
-                endTask(p);
-              }}
-            >
-              {ending === p.pid ? "…" : "End task"}
-            </button>
-          </td>
+{#if grouped}
+  <div class="card" style="padding: 0; overflow: auto; max-height: calc(100vh - 210px)">
+    <table>
+      <thead>
+        <tr>
+          <th class="no-sort">App</th>
+          <th class="num">CPU</th>
+          <th class="num">Memory</th>
+          <th class="no-sort num">Net</th>
+          <th class="no-sort">History</th>
+          <th class="no-sort num">Pin</th>
         </tr>
-        {#if expandedPid === p.pid}
-          <tr>
-            <td colspan="10" style="background: var(--bg-soft)">
-              {#if p.path}
-                <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px">
-                  {p.path}
-                </div>
+      </thead>
+      <tbody>
+        {#each visibleGroups as g (g.key)}
+          <tr
+            class:expanded={expandedGroup === g.key}
+            onclick={() => (expandedGroup = expandedGroup === g.key ? null : g.key)}
+            style="cursor: pointer"
+          >
+            <td>
+              <span style="font-weight: 600">{g.name}</span>
+              {#if g.count > 1}
+                <span class="count-badge" style="margin-left: 6px">×{g.count}</span>
               {/if}
-              {#if p.connections.length === 0}
-                <div class="faint" style="font-size: 12.5px">No network connections.</div>
-              {:else}
-                <table style="font-size: 12px">
-                  <thead>
-                    <tr>
-                      <th class="no-sort">Proto</th>
-                      <th class="no-sort">Local</th>
-                      <th class="no-sort">Remote</th>
-                      <th class="no-sort">State</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {#each p.connections as c, i (i)}
-                      <tr>
-                        <td style="text-transform: uppercase">{c.proto}</td>
-                        <td>{c.local}</td>
-                        <td>{c.remote ?? "—"}</td>
-                        <td class="muted">{c.state ?? "—"}</td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
+              {#if g.path}
+                <div class="faint" style="font-size: 11px">{g.path}</div>
+              {/if}
+            </td>
+            <td class="num" style={g.cpu > 20 ? "color: var(--amber)" : ""}>
+              {g.cpu.toFixed(1)}%
+            </td>
+            <td class="num">
+              {fmtBytes(g.mem)}
+              <span class="faint">{((100 * g.mem) / totalMem).toFixed(1)}%</span>
+            </td>
+            <td class="num faint">{g.conns || ""}</td>
+            <td style="width: 140px">
+              <Sparkline values={g.history} height={26} />
+            </td>
+            <td class="num">
+              {#if g.path}
+                <button
+                  class="btn"
+                  class:primary={isPinned(g.path)}
+                  style="padding: 3px 10px; font-size: 12px"
+                  title={isPinned(g.path)
+                    ? "Pinned — click to remove the pinning rule"
+                    : "Pin this app's current priority: re-applied on every launch"}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    const first = g.procs.find((p) => p.priorityClass);
+                    if (first) togglePin(first);
+                  }}
+                >
+                  {isPinned(g.path) ? "📌 Pinned" : "📌 Pin"}
+                </button>
               {/if}
             </td>
           </tr>
-        {/if}
-      {:else}
+          {#if expandedGroup === g.key}
+            {#each g.procs as p (p.pid)}
+              <tr
+                class:expanded={expandedPid === p.pid}
+                onclick={() => (expandedPid = expandedPid === p.pid ? null : p.pid)}
+                style="cursor: pointer; background: var(--bg-soft)"
+              >
+                <td style="padding-left: 28px">
+                  <span class="faint">{p.pid}</span> {p.name}
+                </td>
+                <td class="num">{p.cpuUsage.toFixed(1)}%</td>
+                <td class="num">{fmtBytes(p.memoryBytes)}</td>
+                <td class="num faint">{p.connections.length || ""}</td>
+                <td>
+                  <select
+                    style="padding: 2px 6px; font-size: 11.5px"
+                    disabled={prioBusy !== null}
+                    value={sel[p.pid] ?? p.priorityClass ?? "normal"}
+                    onchange={(e) => setPriority(p, e.currentTarget.value as PriorityClass)}
+                  >
+                    {#each PRIORITY_CLASSES as c}
+                      <option value={c.value}>{c.label}</option>
+                    {/each}
+                  </select>
+                </td>
+                <td class="num">
+                  <button
+                    class="btn danger"
+                    style="padding: 3px 10px; font-size: 12px"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      endTask(p);
+                    }}
+                  >
+                    End task
+                  </button>
+                </td>
+              </tr>
+              {#if expandedPid === p.pid}
+                <tr>
+                  <td colspan="6" style="background: var(--bg-soft)">
+                    {#if p.path}
+                      <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px">
+                        {p.path}
+                      </div>
+                    {/if}
+                    {#if p.connections.length === 0}
+                      <div class="faint" style="font-size: 12.5px">No network connections.</div>
+                    {:else}
+                      <table style="font-size: 12px">
+                        <thead>
+                          <tr>
+                            <th class="no-sort">Proto</th>
+                            <th class="no-sort">Local</th>
+                            <th class="no-sort">Remote</th>
+                            <th class="no-sort">State</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {#each p.connections as c, i (i)}
+                            <tr>
+                              <td style="text-transform: uppercase">{c.proto}</td>
+                              <td>{c.local}</td>
+                              <td>{c.remote ?? "—"}</td>
+                              <td class="muted">{c.state ?? "—"}</td>
+                            </tr>
+                          {/each}
+                        </tbody>
+                      </table>
+                    {/if}
+                  </td>
+                </tr>
+              {/if}
+            {/each}
+          {/if}
+        {:else}
+          <tr>
+            <td colspan="6" class="faint" style="text-align: center; padding: 24px">
+              No processes match “{search}”.
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+{:else}
+  <div class="card" style="padding: 0; overflow: auto; max-height: calc(100vh - 210px)">
+    <table>
+      <thead>
         <tr>
-          <td colspan="10" class="faint" style="text-align: center; padding: 24px">
-            No processes match “{search}”.
-          </td>
+          <th onclick={() => setSort("name")}>Name</th>
+          <th class="num" onclick={() => setSort("pid")}>PID</th>
+          <th class="num" onclick={() => setSort("cpuUsage")}>CPU</th>
+          <th class="num" onclick={() => setSort("memoryBytes")}>Memory</th>
+          <th class="num" onclick={() => setSort("diskReadBps")}>Disk R</th>
+          <th class="num" onclick={() => setSort("diskWriteBps")}>Disk W</th>
+          <th class="no-sort num">Net</th>
+          <th class="no-sort">Priority</th>
+          <th class="no-sort"></th>
+          <th class="no-sort"></th>
         </tr>
-      {/each}
-    </tbody>
-  </table>
-</div>
+      </thead>
+      <tbody>
+        {#each filtered as p (p.pid)}
+          <tr
+            class:expanded={expandedPid === p.pid}
+            onclick={() => (expandedPid = expandedPid === p.pid ? null : p.pid)}
+            style="cursor: pointer"
+          >
+            <td title={p.path ?? p.name}>{p.name}</td>
+            <td class="num faint">{p.pid}</td>
+            <td class="num" style={p.cpuUsage > 20 ? "color: var(--amber)" : ""}>
+              {p.cpuUsage.toFixed(1)}%
+            </td>
+            <td class="num">
+              {fmtBytes(p.memoryBytes)}
+              <span class="faint">{((100 * p.memoryBytes) / totalMem).toFixed(1)}%</span>
+            </td>
+            <td class="num faint">{fmtBps(p.diskReadBps)}</td>
+            <td class="num faint">{fmtBps(p.diskWriteBps)}</td>
+            <td class="num faint">{p.connections.length || ""}</td>
+            <td>
+              <select
+                style="padding: 2px 6px; font-size: 11.5px"
+                disabled={prioBusy !== null}
+                value={sel[p.pid] ?? p.priorityClass ?? "normal"}
+                onchange={(e) => setPriority(p, e.currentTarget.value as PriorityClass)}
+              >
+                {#each PRIORITY_CLASSES as c}
+                  <option value={c.value}>{c.label}</option>
+                {/each}
+              </select>
+            </td>
+            <td>
+              {#if p.path}
+                <button
+                  class="btn"
+                  class:primary={isPinned(p.path)}
+                  style="padding: 2px 8px; font-size: 12px"
+                  title={isPinned(p.path)
+                    ? "Pinned — click to remove the pinning rule"
+                    : "Pin this priority class: re-applied on every launch"}
+                  disabled={prioBusy !== null}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    togglePin(p);
+                  }}
+                >
+                  {isPinned(p.path) ? "📌 Pinned" : "📌 Pin"}
+                </button>
+              {/if}
+            </td>
+            <td class="num">
+              <button
+                class="btn danger"
+                style="padding: 3px 10px; font-size: 12px"
+                disabled={ending === p.pid}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  endTask(p);
+                }}
+              >
+                {ending === p.pid ? "…" : "End task"}
+              </button>
+            </td>
+          </tr>
+          {#if expandedPid === p.pid}
+            <tr>
+              <td colspan="10" style="background: var(--bg-soft)">
+                {#if p.path}
+                  <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px">
+                    {p.path}
+                  </div>
+                {/if}
+                {#if p.connections.length === 0}
+                  <div class="faint" style="font-size: 12.5px">No network connections.</div>
+                {:else}
+                  <table style="font-size: 12px">
+                    <thead>
+                      <tr>
+                        <th class="no-sort">Proto</th>
+                        <th class="no-sort">Local</th>
+                        <th class="no-sort">Remote</th>
+                        <th class="no-sort">State</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each p.connections as c, i (i)}
+                        <tr>
+                          <td style="text-transform: uppercase">{c.proto}</td>
+                          <td>{c.local}</td>
+                          <td>{c.remote ?? "—"}</td>
+                          <td class="muted">{c.state ?? "—"}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                {/if}
+              </td>
+            </tr>
+          {/if}
+        {:else}
+          <tr>
+            <td colspan="10" class="faint" style="text-align: center; padding: 24px">
+              No processes match “{search}”.
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+{/if}
 
 <div class="card" style="margin-top: 16px">
   <div class="flex-row" style="margin-bottom: 10px">

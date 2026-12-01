@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { mockCmd, mockEvent } from "./mock";
 import { ui } from "./stores.svelte";
-import type { AlertEvent, ProcessInfo, Settings, Snapshot } from "./types";
+import type { AlertEvent, MetricDef, ProcessInfo, Settings, Snapshot } from "./types";
 
 export const isTauri =
   typeof window !== "undefined" &&
@@ -37,18 +37,20 @@ export async function initBridge(): Promise<void> {
     pushToast(ev);
   });
 
-  const [settings, paused, snapshot, processes, events] = await Promise.all([
+  const [settings, paused, snapshot, processes, events, metrics] = await Promise.all([
     cmd<Settings>("settings_get").catch(() => null),
     cmd<boolean>("is_paused").catch(() => false),
     cmd<Snapshot>("snapshot").catch(() => null),
     cmd<ProcessInfo[]>("processes").catch(() => []),
     cmd<AlertEvent[]>("events_list", { limit: 200 }).catch(() => []),
+    cmd<MetricDef[]>("metrics_catalog").catch(() => []),
   ]);
   ui.settings = settings;
   ui.paused = paused;
   if (snapshot) ui.snapshot = snapshot;
   ui.processes = processes;
   ui.events = events;
+  ui.metrics = metrics;
 
   const info = await cmd<{ version: string }>("app_info").catch(() => null);
   if (info) ui.version = info.version;

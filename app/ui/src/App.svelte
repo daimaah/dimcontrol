@@ -105,7 +105,7 @@
     {:else if ui.page === "firewall"}
       <Firewall />
     {:else if ui.page === "history"}
-      <History />
+      <History metrics={ui.metrics} />
     {:else if ui.page === "events"}
       <Events />
     {:else}

@@ -1,4 +1,4 @@
-import type { AlertEvent, ProcessInfo, Settings, Snapshot } from "./types";
+import type { AlertEvent, MetricDef, ProcessInfo, Settings, Snapshot } from "./types";
 
 export type Page = "overview" | "processes" | "firewall" | "history" | "events" | "settings";
 
@@ -15,6 +15,7 @@ export const ui = $state({
   events: [] as AlertEvent[],
   toasts: [] as Toast[],
   version: "",
+  metrics: [] as MetricDef[],
 });
 
 export function goto(page: Page): void {

@@ -12,9 +12,12 @@
   let series = $state<SeriesResponse | null>(null);
   let loading = $state(false);
   let error = $state("");
+  let zoomed = $state(false);
 
   let container: HTMLDivElement | null = $state(null);
+  let miniBox: HTMLDivElement | null = $state(null);
   let plot: uPlot | null = null;
+  let mini: uPlot | null = null;
 
   const ranges: { label: string; ms: number }[] = [
     { label: "1h", ms: 3_600_000 },
@@ -39,6 +42,14 @@
     }
   }
 
+  function axisStyle() {
+    return {
+      stroke: "#64748b",
+      grid: { stroke: "#1e293b" },
+      ticks: { stroke: "#1e293b" },
+    };
+  }
+
   async function load(): Promise<void> {
     loading = true;
     error = "";
@@ -49,6 +60,7 @@
         fromMs: to - rangeMs,
         toMs: to,
       });
+      zoomed = false;
     } catch (e) {
       error = String(e);
       series = null;
@@ -61,23 +73,86 @@
     void metric;
     void rangeMs;
     load();
-    // Auto-refresh short ranges.
-    if (rangeMs <= 24 * 3_600_000) {
+    // Auto-refresh short ranges while not zoomed into a sub-window.
+    if (rangeMs <= 24 * 3_600_000 && !zoomed) {
       const t = setInterval(load, 20_000);
       return () => clearInterval(t);
     }
   });
 
+  function alignedData(points: { tMs: number; value: number }[]): uPlot.AlignedData {
+    return [points.map((p) => p.tMs), points.map((p) => p.value)];
+  }
+
+  function miniOpts(box: HTMLDivElement, data: uPlot.AlignedData): uPlot.Options {
+    // Pin the x range to the exact data bounds — an auto-fitted range after an
+    // empty-data creation drifted across months.
+    const x0 = data[0][0] ?? 0;
+    const x1 = data[0][data[0].length - 1] ?? Math.max(x0 + 1, 1);
+    return {
+      width: box.clientWidth || 800,
+      height: 56,
+      cursor: { show: false },
+      legend: { show: false },
+      // Axes must be explicitly hidden — an empty array falls back to defaults.
+      axes: [{ show: false }, { show: false }],
+      scales: {
+        x: {
+          time: true,
+          range: (_u, _min, _max) => [x0, Math.max(x1, x0 + 1)],
+        },
+      },
+      series: [
+        {},
+        {
+          stroke: resolveColor("var(--accent)"),
+          width: 1,
+          fill: resolveColor("var(--accent)"),
+          fillOpacity: 0.2,
+          points: { show: false },
+        },
+      ],
+    };
+  }
+
+  // Click-to-zoom: centre the main chart on the clicked time, ±5 minutes.
+  function miniClick(ev: MouseEvent): void {
+    const box = miniBox;
+    const pts = series?.points ?? [];
+    if (!box || pts.length === 0) return;
+    const x0 = pts[0].tMs;
+    const x1 = pts[pts.length - 1].tMs;
+    const rect = box.getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+    const centre = x0 + frac * (x1 - x0);
+    const half = 5 * 60_000;
+    zoomed = true;
+    plot?.setScale("x", {
+      min: Math.max(x0, centre - half),
+      max: Math.min(x1, centre + half),
+    });
+  }
+
+  function resetZoom(): void {
+    zoomed = false;
+    mini?.setSelect({ left: 0, width: mini.width, top: 0, height: mini.height }, false);
+    const pts = series?.points ?? [];
+    if (pts.length > 0 && plot) {
+      plot.setScale("x", { min: pts[0].tMs, max: pts[pts.length - 1].tMs });
+    }
+  }
+
+  // Main chart.
   $effect(() => {
     const points = series?.points ?? [];
     const box = container;
     if (!box) return;
-    const data: uPlot.AlignedData = [
-      points.map((p) => p.tMs),
-      points.map((p) => p.value),
-    ];
+    const data = alignedData(points);
     if (plot) {
       plot.setData(data);
+      if (!zoomed && points.length > 0) {
+        plot.setScale("x", { min: points[0].tMs, max: points[points.length - 1].tMs });
+      }
       return;
     }
     const opts: uPlot.Options = {
@@ -88,18 +163,19 @@
       scales: { x: { time: true } },
       axes: [
         {
-          stroke: "#64748b",
-          grid: { stroke: "#1e293b" },
-          ticks: { stroke: "#1e293b" },
-          values: [
-            [3600, "{HH}:{mm}", null, "{MMM} {DD}", null, null, null, null, 1],
-            [60, "{HH}:{mm}", null, "{MMM} {DD}", null, null, null, null, 1],
-          ],
+          ...axisStyle(),
+          values: (_u, splits) =>
+            splits.map((t) =>
+              new Date(t).toLocaleString([], {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+            ),
         },
         {
-          stroke: "#64748b",
-          grid: { stroke: "#1e293b" },
-          ticks: { stroke: "#1e293b" },
+          ...axisStyle(),
           values: (_u, splits) => splits.map((v) => fmtValue(v)),
         },
       ],
@@ -126,6 +202,28 @@
       plot = null;
     };
   });
+
+  // Minimap + brush.
+  $effect(() => {
+    const points = series?.points ?? [];
+    const box = miniBox;
+    if (!box) return;
+    const data = alignedData(points);
+    if (mini) {
+      mini.setData(data);
+      return;
+    }
+    mini = new uPlot(miniOpts(box, data), data, box);
+    const ro = new ResizeObserver(() => {
+      if (miniBox && mini) mini.setSize({ width: miniBox.clientWidth, height: 56 });
+    });
+    ro.observe(box);
+    return () => {
+      ro.disconnect();
+      mini?.destroy();
+      mini = null;
+    };
+  });
 </script>
 
 <h1 class="page-title">History</h1>
@@ -149,6 +247,9 @@
     {/each}
   </div>
   <span class="spacer"></span>
+  {#if zoomed}
+    <button class="btn" onclick={resetZoom}>Reset zoom</button>
+  {/if}
   {#if loading}<span class="faint">loading…</span>{/if}
   {#if error}<span style="color: var(--red); font-size: 12.5px">{error}</span>{/if}
 </div>
@@ -160,4 +261,11 @@
   </div>
 {:else}
   <div class="card" bind:this={container}></div>
+  <div
+    class="card"
+    bind:this={miniBox}
+    style="margin-top: 10px; padding: 4px; cursor: crosshair"
+    title="Click a spot to zoom the chart around it (±5 min) — Reset zoom restores the full range"
+    onclick={miniClick}
+  ></div>
 {/if}
