@@ -1,0 +1,14 @@
+//! Windows metric collectors for DimControl.
+//!
+//! Each collector degrades gracefully: missing hardware/drivers simply means
+//! the corresponding snapshot fields stay empty (no errors surfaced to the UI).
+
+pub mod battery;
+pub mod gpu;
+pub mod netstat;
+pub mod pdh;
+pub mod sampler;
+pub mod system;
+pub mod temps;
+
+pub use sampler::Sampler;

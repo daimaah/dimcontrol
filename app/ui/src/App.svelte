@@ -1,0 +1,117 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { cmd, initBridge } from "./lib/bridge";
+  import { ui, goto, type Page } from "./lib/stores.svelte";
+  import Overview from "./pages/Overview.svelte";
+  import Processes from "./pages/Processes.svelte";
+  import History from "./pages/History.svelte";
+  import Events from "./pages/Events.svelte";
+  import Settings from "./pages/Settings.svelte";
+  import { fmtTime, severityColor } from "./lib/format";
+
+  const nav: { id: Page; label: string; icon: string }[] = [
+    {
+      id: "overview",
+      label: "Overview",
+      icon: "M3 13h4v8H3v-8Zm7-9h4v17h-4V4Zm7 5h4v12h-4V9Z",
+    },
+    {
+      id: "processes",
+      label: "Processes",
+      icon: "M4 4h16v4H4V4Zm0 6h16v4H4v-4Zm0 6h16v4H4v-4Z",
+    },
+    {
+      id: "history",
+      label: "History",
+      icon: "M13 3a9 9 0 1 0 8.95 10h-2.02A7 7 0 1 1 13 5v3h4l-5 6-5-6h4V3Zm-1 5h2v5h-2V8Z",
+    },
+    {
+      id: "events",
+      label: "Events",
+      icon: "M12 2 1 21h22L12 2Zm0 6 6.9 12H5.1L12 8Zm-1 4v4h2v-4h-2Zm0 6v2h2v-2h-2Z",
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      icon: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0 6a2 2 0 1 1 0-4 2 2 0 0 1 0 4Zm9-2a9 9 0 0 1-.2 1.9l2 1.6-2 3.4-2.4-1a9 9 0 0 1-1.6 1l-.4 2.6h-4l-.4-2.6a9 9 0 0 1-1.6-1l-2.4 1-2-3.4 2-1.6A9 9 0 0 1 8 12H3v-4h4.3l2-3.4 2 1.6c.6-.2 1.3-.4 2-.4l.4-2.6h4l.4 2.6c.6.3 1.1.6 1.6 1l2.4-1 2 3.4-2 1.6c.1.6.2 1.2.2 1.9Z",
+    },
+  ];
+
+  const unsubs: (() => void)[] = [];
+  onMount(() => {
+    initBridge().catch(console.error);
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  });
+</script>
+
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">D</div>
+      <div>
+        <div class="brand-name">DimControl</div>
+        <div class="brand-sub">{ui.version || "…"}</div>
+      </div>
+    </div>
+    {#each nav as item}
+      <button
+        class="nav-item"
+        class:active={ui.page === item.id}
+        onclick={() => goto(item.id)}
+      >
+        <svg viewBox="0 0 24 24" fill="currentColor"
+          ><path d={item.icon} /></svg
+        >
+        {item.label}
+        {#if item.id === "events"}
+          {@const unread = ui.events.filter((e) => !e.acknowledged).length}
+          {#if unread > 0}
+            <span class="badge">{unread > 99 ? "99+" : unread}</span>
+          {/if}
+        {/if}
+      </button>
+    {/each}
+    <div class="sidebar-footer">
+      {#if ui.paused}
+        <span style="color: var(--amber)">⏸ Monitoring paused</span>
+      {:else}
+        <span>● Monitoring</span>
+      {/if}
+      <span>Open source · MIT</span>
+    </div>
+  </aside>
+
+  <main class="content">
+    {#if ui.paused}
+      <div class="paused-banner">
+        ⏸ Monitoring is paused — sampling, history and alerts are suspended.
+        <span class="spacer"></span>
+        <button class="btn" onclick={() => cmd("pause_set", { paused: false })}> Resume</button>
+      </div>
+    {/if}
+
+    {#if ui.page === "overview"}
+      <Overview />
+    {:else if ui.page === "processes"}
+      <Processes />
+    {:else if ui.page === "history"}
+      <History />
+    {:else if ui.page === "events"}
+      <Events />
+    {:else}
+      <Settings />
+    {/if}
+  </main>
+</div>
+
+<div class="toast-stack">
+  {#each ui.toasts as toast (toast.id + toast.seenAt)}
+    <div class="toast" style="border-left-color: {severityColor(toast.severity)}">
+      <div class="event-title">{toast.title}</div>
+      <div class="event-msg">{toast.message}</div>
+      <div class="event-meta faint">{fmtTime(toast.timestampMs)}</div>
+    </div>
+  {/each}
+</div>

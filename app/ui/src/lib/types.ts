@@ -1,0 +1,155 @@
+// Mirrors dc-core serde types (camelCase).
+
+export type Proto = "tcp" | "udp";
+
+export interface NetConnection {
+  proto: Proto;
+  local: string;
+  remote: string | null;
+  state: string | null;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+  path: string | null;
+  cpuUsage: number;
+  memoryBytes: number;
+  diskReadBps: number;
+  diskWriteBps: number;
+  connections: NetConnection[];
+}
+
+export interface CpuInfo {
+  usage: number;
+  perCore: number[];
+  freqMhz: number[];
+  brand: string;
+  logicalCores: number;
+}
+
+export interface MemoryInfo {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  commitTotalBytes: number;
+  commitLimitBytes: number;
+}
+
+export interface GpuInfo {
+  index: number;
+  name: string;
+  utilization: number | null;
+  memoryUsedBytes: number | null;
+  memoryTotalBytes: number | null;
+  temperatureC: number | null;
+  source: string;
+}
+
+export interface DiskInfo {
+  mount: string;
+  totalBytes: number;
+  freeBytes: number;
+  kind: string;
+}
+
+export interface IoInfo {
+  readBps: number;
+  writeBps: number;
+  activityPct: number;
+}
+
+export interface NetInfo {
+  rxBps: number;
+  txBps: number;
+}
+
+export interface BatteryInfo {
+  present: boolean;
+  percent: number | null;
+  charging: boolean;
+  acOnline: boolean;
+  secsRemaining: number | null;
+}
+
+export interface TempSample {
+  label: string;
+  celsius: number;
+  source: string;
+}
+
+export interface Snapshot {
+  timestampMs: number;
+  uptimeSecs: number;
+  cpu: CpuInfo;
+  memory: MemoryInfo;
+  gpus: GpuInfo[];
+  disks: DiskInfo[];
+  io: IoInfo;
+  net: NetInfo;
+  battery: BatteryInfo;
+  temps: TempSample[];
+}
+
+export interface Tick {
+  snapshot: Snapshot;
+  processes: ProcessInfo[];
+  generation: number;
+  paused: boolean;
+}
+
+export type AlertKind =
+  | "new-connection"
+  | "startup-change"
+  | "hosts-file-change"
+  | "temperature"
+  | "resource";
+
+export type Severity = "info" | "warning" | "critical";
+
+export interface AlertEvent {
+  id: number;
+  timestampMs: number;
+  kind: AlertKind;
+  severity: Severity;
+  title: string;
+  message: string;
+  acknowledged: boolean;
+}
+
+export type MetricUnit = "percent" | "bytes" | "bytespersec" | "celsius";
+
+export interface MetricDef {
+  key: string;
+  label: string;
+  unit: MetricUnit;
+}
+
+export interface Point {
+  tMs: number;
+  value: number;
+}
+
+export interface SeriesResponse {
+  points: Point[];
+  stepSecs: number;
+}
+
+export interface AlertSettings {
+  newConnections: boolean;
+  startupChanges: boolean;
+  hostsFileChanges: boolean;
+  temperatureThresholdC: number;
+  cpuThresholdPct: number;
+  memoryThresholdPct: number;
+  sustainedSecs: number;
+}
+
+export interface Settings {
+  sampleIntervalMs: number;
+  historyRetentionDays: number;
+  startMinimized: boolean;
+  closeToTray: boolean;
+  launchOnStartup: boolean;
+  alerts: AlertSettings;
+}

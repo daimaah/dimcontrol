@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dc-core",
+    "crates/dc-collect",
+    "crates/dc-store",
+    "crates/dc-alerts",
+    "app/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/dimcontrol/dimcontrol"
+
+[workspace.dependencies]
+dc-core = { path = "crates/dc-core" }
+dc-collect = { path = "crates/dc-collect" }
+dc-store = { path = "crates/dc-store" }
+dc-alerts = { path = "crates/dc-alerts" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+sysinfo = "0.33"
+rusqlite = { version = "0.32", features = ["bundled"] }
+nvml-wrapper = "0.10"
+wmi = "0.17"
+notify = "7"
+winreg = "0.55"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

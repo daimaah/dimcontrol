@@ -1,0 +1,11 @@
+[package]
+name = "dc-core"
+description = "Shared domain types, settings and metrics catalog for DimControl"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

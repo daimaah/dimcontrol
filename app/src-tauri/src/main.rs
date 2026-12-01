@@ -1,0 +1,81 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! DimControl — open-source Windows monitoring suite.
+
+mod commands;
+mod state;
+mod tray;
+
+use tauri::{Manager, WindowEvent};
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            commands::focus_main(app);
+        }))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .invoke_handler(tauri::generate_handler![
+            commands::snapshot,
+            commands::processes,
+            commands::is_paused,
+            commands::end_task,
+            commands::history_range,
+            commands::events_list,
+            commands::events_ack,
+            commands::settings_get,
+            commands::settings_set,
+            commands::pause_set,
+            commands::metrics_catalog,
+            commands::app_info,
+        ])
+        .setup(|app| {
+            let app_state = state::init(app.handle())?;
+            app.manage(app_state);
+
+            if let Some(win) = app.get_webview_window("main") {
+                let start_minimized = app
+                    .state::<state::AppState>()
+                    .settings
+                    .read()
+                    .map(|s| s.start_minimized)
+                    .unwrap_or(false);
+                if start_minimized {
+                    let _ = win.hide();
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+
+            tray::create(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let close_to_tray = window
+                    .app_handle()
+                    .state::<state::AppState>()
+                    .settings
+                    .read()
+                    .map(|s| s.close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running DimControl");
+}

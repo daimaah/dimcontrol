@@ -1,0 +1,190 @@
+//! Tauri IPC commands exposed to the UI.
+
+use dc_core::{AlertEvent, MetricDef, ProcessInfo, SeriesResponse, Settings, Snapshot};
+use serde::Serialize;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::state::AppState;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub version: String,
+    pub paused: bool,
+}
+
+pub fn focus_main(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+/// Toggle pause; syncs tray checkbox and notifies the UI.
+pub fn set_paused(app: &AppHandle, paused: bool) {
+    let state = app.state::<AppState>();
+    state.paused.store(paused, Ordering::Relaxed);
+    if let Ok(guard) = state.tray_pause.lock() {
+        if let Some(item) = guard.as_ref() {
+            let _ = item.set_checked(paused);
+        }
+    }
+    let _ = app.emit("paused", paused);
+}
+
+#[tauri::command]
+pub fn snapshot(state: State<AppState>) -> Snapshot {
+    state.tick_rx.borrow().snapshot.clone()
+}
+
+#[tauri::command]
+pub fn processes(state: State<AppState>) -> Vec<ProcessInfo> {
+    state.tick_rx.borrow().processes.clone()
+}
+
+#[tauri::command]
+pub fn is_paused(state: State<AppState>) -> bool {
+    state.paused.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub fn end_task(pid: u32) -> Result<(), String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
+            .map_err(|e| format!("OpenProcess({pid}) failed: {e}"))?;
+        let ok = TerminateProcess(handle, 1);
+        let _ = CloseHandle(handle);
+        if ok.is_ok() {
+            Ok(())
+        } else {
+            Err("TerminateProcess failed — protected processes require DimControl to run as administrator".into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn history_range(
+    state: State<'_, AppState>,
+    metric: String,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<SeriesResponse, String> {
+    let span = (to_ms - from_ms).max(60_000);
+    let step_secs: i64 = if span <= 2 * 3_600_000 {
+        60
+    } else if span <= 24 * 3_600_000 {
+        300
+    } else if span <= 7 * 86_400_000 {
+        900
+    } else {
+        3600
+    };
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        guard
+            .series(&metric, from_ms, to_ms, step_secs)
+            .map(|points| SeriesResponse { points, step_secs })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn events_list(
+    state: State<'_, AppState>,
+    unacked_only: Option<bool>,
+    limit: Option<u32>,
+) -> Result<Vec<AlertEvent>, String> {
+    let store = state.store.clone();
+    let unacked = unacked_only.unwrap_or(false);
+    let limit = limit.unwrap_or(200);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = store
+            .lock()
+            .map_err(|_| "event store unavailable".to_string())?;
+        guard
+            .events(unacked, limit)
+            .map_err(|e| format!("query events: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn events_ack(state: State<'_, AppState>, id: Option<u64>) -> Result<(), String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = store
+            .lock()
+            .map_err(|_| "event store unavailable".to_string())?;
+        let res = match id {
+            Some(id) => guard.ack_event(id),
+            None => guard.ack_all(),
+        };
+        res.map(|_| ()).map_err(|e| format!("ack: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn settings_get(state: State<AppState>) -> Settings {
+    state.settings.read().map(|s| s.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn settings_set(
+    app: AppHandle,
+    state: State<AppState>,
+    settings: Settings,
+) -> Result<Settings, String> {
+    let mut s = settings;
+    let prev_autostart = state
+        .settings
+        .read()
+        .map(|p| p.launch_on_startup)
+        .unwrap_or(false);
+    s.clamp();
+    if s.launch_on_startup != prev_autostart {
+        use tauri_plugin_autostart::ManagerExt;
+        let manager = app.autolaunch();
+        let res = if s.launch_on_startup {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
+        res.map_err(|e| format!("failed to update launch-on-startup: {e}"))?;
+    }
+    s.save(&state.settings_path)
+        .map_err(|e| format!("failed to save settings: {e}"))?;
+    if let Ok(mut guard) = state.settings.write() {
+        *guard = s.clone();
+    }
+    Ok(s)
+}
+
+#[tauri::command]
+pub fn pause_set(app: AppHandle, paused: bool) {
+    set_paused(&app, paused);
+}
+
+#[tauri::command]
+pub fn metrics_catalog() -> &'static [MetricDef] {
+    dc_core::METRICS
+}
+
+#[tauri::command]
+pub fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
+    AppInfo {
+        version: app.package_info().version.to_string(),
+        paused: state.paused.load(Ordering::Relaxed),
+    }
+}

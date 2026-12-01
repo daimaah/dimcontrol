@@ -1,0 +1,32 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlertKind {
+    NewConnection,
+    StartupChange,
+    HostsFileChange,
+    Temperature,
+    Resource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Info,
+    Warning,
+    Critical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertEvent {
+    /// 0 until persisted; the store assigns real ids.
+    pub id: u64,
+    pub timestamp_ms: i64,
+    pub kind: AlertKind,
+    pub severity: Severity,
+    pub title: String,
+    pub message: String,
+    pub acknowledged: bool,
+}

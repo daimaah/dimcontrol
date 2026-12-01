@@ -1,0 +1,238 @@
+// Browser mock backend: lets the UI run standalone (npm run dev in a plain
+// browser, Playwright screenshots) without the Tauri shell.
+
+import type {
+  AlertEvent,
+  MetricDef,
+  ProcessInfo,
+  SeriesResponse,
+  Settings,
+  Snapshot,
+} from "./types";
+
+const rand = (min: number, max: number) => min + Math.random() * (max - min);
+
+const mockSettings: Settings = {
+  sampleIntervalMs: 1000,
+  historyRetentionDays: 30,
+  startMinimized: false,
+  closeToTray: true,
+  launchOnStartup: false,
+  alerts: {
+    newConnections: true,
+    startupChanges: true,
+    hostsFileChanges: true,
+    temperatureThresholdC: 85,
+    cpuThresholdPct: 0,
+    memoryThresholdPct: 0,
+    sustainedSecs: 60,
+  },
+};
+
+const mockMetrics: MetricDef[] = [
+  { key: "cpu.usage", label: "CPU usage", unit: "percent" },
+  { key: "mem.used", label: "Memory used", unit: "bytes" },
+  { key: "mem.available", label: "Memory available", unit: "bytes" },
+  { key: "mem.commit", label: "Commit charge", unit: "bytes" },
+  { key: "io.read", label: "Disk read rate", unit: "bytespersec" },
+  { key: "io.write", label: "Disk write rate", unit: "bytespersec" },
+  { key: "net.rx", label: "Network down", unit: "bytespersec" },
+  { key: "net.tx", label: "Network up", unit: "bytespersec" },
+  { key: "gpu.0.util", label: "GPU 0 utilization", unit: "percent" },
+  { key: "gpu.0.mem", label: "GPU 0 memory used", unit: "bytes" },
+  { key: "temp.CPU", label: "Temperature CPU", unit: "celsius" },
+  { key: "battery.percent", label: "Battery charge", unit: "percent" },
+];
+
+const processNames: [string, number, number][] = [
+  ["chrome.exe", 8, 512],
+  ["Code.exe", 4, 768],
+  ["explorer.exe", 0.5, 128],
+  ["discord.exe", 2, 350],
+  ["svchost.exe", 0.3, 96],
+  ["steam.exe", 1, 240],
+  ["DimControl.exe", 0.4, 80],
+  ["MsMpEng.exe", 1.5, 200],
+];
+
+const hosts = ["142.250.74.14", "20.42.65.90", "104.16.132.229", "13.107.42.14"];
+
+function mockSnapshot(t: number): Snapshot {
+  const wave = (Math.sin(t / 9000) + 1) / 2;
+  const cpu = 12 + wave * 45 + rand(-4, 4);
+  const memTotal = 33_600_000_000;
+  const memUsed = memTotal * (0.42 + 0.1 * Math.sin(t / 21000) + rand(-0.01, 0.01));
+  return {
+    timestampMs: Date.now(),
+    uptimeSecs: Math.floor((Date.now() - 1700000000000) / 1000),
+    cpu: {
+      usage: Math.max(1, cpu),
+      perCore: Array.from({ length: 16 }, () => Math.max(0, cpu + rand(-12, 12))),
+      freqMhz: Array.from({ length: 16 }, () => 3500 + rand(-200, 300)),
+      brand: "Mock Ryzen 9 7950X",
+      logicalCores: 16,
+    },
+    memory: {
+      totalBytes: memTotal,
+      usedBytes: memUsed,
+      availableBytes: memTotal - memUsed,
+      commitTotalBytes: memUsed * 1.2,
+      commitLimitBytes: memTotal * 1.6,
+    },
+    gpus: [
+      {
+        index: 0,
+        name: "Mock RTX 4080 (nvml)",
+        utilization: 30 + 50 * Math.abs(Math.sin(t / 5000)),
+        memoryUsedBytes: 4_500_000_000,
+        memoryTotalBytes: 16_000_000_000,
+        temperatureC: 55 + 10 * Math.sin(t / 8000),
+        source: "nvml",
+      },
+    ],
+    disks: [
+      { mount: "C:\\", totalBytes: 1_000_000_000_000, freeBytes: 310_000_000_000, kind: "SSD" },
+      { mount: "D:\\", totalBytes: 4_000_000_000_000, freeBytes: 1_200_000_000_000, kind: "HDD" },
+    ],
+    io: { readBps: Math.max(0, 2_000_000 * Math.sin(t / 7000) + rand(0, 400_000)), writeBps: rand(0, 1_500_000), activityPct: rand(0, 30) },
+    net: { rxBps: Math.max(0, 3_000_000 * Math.abs(Math.sin(t / 11000)) + rand(0, 500_000)), txBps: rand(0, 800_000) },
+    battery: { present: true, percent: 78, charging: true, acOnline: true, secsRemaining: null },
+    temps: [
+      { label: "CPU", celsius: 62 + 6 * Math.sin(t / 6000), source: "wmi" },
+      { label: "TZ0", celsius: 48, source: "wmi" },
+    ],
+  };
+}
+
+function mockProcesses(snap: Snapshot): ProcessInfo[] {
+  return processNames.map(([name, cpu, mem], i) => ({
+    pid: 1000 + i * 7,
+    name,
+    path: `C:\\Program Files\\mock\\${name}`,
+    cpuUsage: Math.max(0, cpu * (0.5 + Math.random())),
+    memoryBytes: mem * 1024 * 1024,
+    diskReadBps: rand(0, 300_000),
+    diskWriteBps: rand(0, 200_000),
+    connections:
+      i % 3 === 0
+        ? [
+            {
+              proto: "tcp" as const,
+              local: "10.0.0.5:51000",
+              remote: `${hosts[i % hosts.length]}:443`,
+              state: "ESTABLISHED",
+            },
+          ]
+        : [],
+  }));
+}
+
+function mockSeries(metric: string, fromMs: number, toMs: number): SeriesResponse {
+  const points = [];
+  const step = 60_000;
+  for (let t = fromMs; t <= toMs; t += step) {
+    const wave = (Math.sin(t / 900_000) + 1) / 2;
+    let value = 20 + 60 * wave;
+    if (metric.startsWith("mem")) value = 14_000_000_000 * (0.4 + 0.2 * wave);
+    else if (metric.startsWith("net") || metric.startsWith("io")) value = 5_000_000 * wave;
+    else if (metric.startsWith("gpu")) value = 40 * wave;
+    else if (metric.startsWith("temp")) value = 55 + 15 * wave;
+    else if (metric.startsWith("battery")) value = 60 + 20 * wave;
+    points.push({ tMs: t, value });
+  }
+  return { points, stepSecs: 60 };
+}
+
+let paused = false;
+let alertTimer: ReturnType<typeof setTimeout> | null = null;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function mockCmd(name: string, args?: Record<string, any>): Promise<any> {
+  switch (name) {
+    case "settings_get":
+      return Promise.resolve(mockSettings);
+    case "is_paused":
+      return Promise.resolve(paused);
+    case "snapshot":
+      return Promise.resolve(mockSnapshot(Date.now()));
+    case "processes":
+      return Promise.resolve(mockProcesses(mockSnapshot(Date.now())));
+    case "metrics_catalog":
+      return Promise.resolve(mockMetrics);
+    case "events_list":
+      return Promise.resolve([
+        {
+          id: 2,
+          timestampMs: Date.now() - 400_000,
+          kind: "new-connection",
+          severity: "info",
+          title: "New network connection",
+          message: "chrome.exe connected to 142.250.74.14",
+          acknowledged: false,
+        },
+        {
+          id: 1,
+          timestampMs: Date.now() - 900_000,
+          kind: "temperature",
+          severity: "warning",
+          title: "High temperature",
+          message: "CPU is running at 87 °C",
+          acknowledged: false,
+        },
+      ] satisfies AlertEvent[]);
+    case "history_range":
+      return Promise.resolve(mockSeries(args?.metric ?? "cpu.usage", args?.fromMs ?? 0, args?.toMs ?? Date.now()));
+    case "pause_set":
+      paused = args?.paused ?? false;
+      return Promise.resolve();
+    case "end_task":
+    case "events_ack":
+    case "events_ack_all":
+      return Promise.resolve();
+    case "settings_set":
+      Object.assign(mockSettings, args?.settings ?? {});
+      return Promise.resolve(mockSettings);
+    case "app_info":
+      return Promise.resolve({ version: "0.1.0-mock", paused });
+    default:
+      return Promise.reject(new Error(`mock: unknown command ${name}`));
+  }
+}
+
+export function mockEvent(name: string, cb: (payload: unknown) => void): () => void {
+  const timers: ReturnType<typeof setInterval>[] = [];
+  if (name === "snapshot") {
+    let t = Date.now();
+    timers.push(
+      setInterval(() => {
+        t += 1000;
+        cb(mockSnapshot(t));
+      }, 1000),
+    );
+  } else if (name === "processes") {
+    timers.push(
+      setInterval(() => {
+        cb(mockProcesses(mockSnapshot(Date.now())));
+      }, 2000),
+    );
+  } else if (name === "paused") {
+    timers.push(setInterval(() => cb(paused), 1500));
+  } else if (name === "alert") {
+    alertTimer = setTimeout(() => {
+      cb({
+        id: Math.floor(Math.random() * 100000),
+        timestampMs: Date.now(),
+        kind: "new-connection",
+        severity: "info",
+        title: "New network connection",
+        message: `discord.exe connected to ${hosts[Math.floor(Math.random() * hosts.length)]}`,
+        acknowledged: false,
+      } satisfies AlertEvent);
+      alertTimer = null;
+    }, 8000);
+  }
+  return () => {
+    timers.forEach(clearInterval);
+    if (alertTimer) clearTimeout(alertTimer);
+  };
+}

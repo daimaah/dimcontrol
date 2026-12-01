@@ -1,0 +1,55 @@
+//! Shared domain types for DimControl.
+//!
+//! Everything here is serde-serializable and travels straight through the
+//! Tauri IPC boundary as `camelCase` JSON.
+
+pub mod config;
+pub mod events;
+pub mod history;
+pub mod metrics;
+pub mod process;
+pub mod snapshot;
+
+pub use config::{AlertSettings, Settings};
+pub use events::{AlertEvent, AlertKind, Severity};
+pub use history::{MinuteRow, Point, SeriesResponse};
+pub use metrics::{gpu_key, temp_key, MetricDef, MetricUnit, METRICS};
+pub use process::{NetConnection, ProcessInfo, Proto, Tick};
+pub use snapshot::{
+    BatteryInfo, CpuInfo, DiskInfo, GpuInfo, IoInfo, MemoryInfo, NetInfo, Snapshot, TempSample,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_roundtrip() {
+        let s = Settings::default();
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(s, back);
+    }
+
+    #[test]
+    fn settings_tolerates_missing_fields() {
+        let back: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(back, Settings::default());
+    }
+
+    #[test]
+    fn alert_event_is_camel_case() {
+        let ev = AlertEvent {
+            id: 1,
+            timestamp_ms: 42,
+            kind: AlertKind::NewConnection,
+            severity: Severity::Info,
+            title: "t".into(),
+            message: "m".into(),
+            acknowledged: false,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains("timestampMs"));
+        assert!(json.contains("new-connection"));
+    }
+}

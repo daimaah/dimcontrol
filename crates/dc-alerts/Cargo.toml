@@ -1,0 +1,12 @@
+[package]
+name = "dc-alerts"
+description = "Alert rule engine for DimControl (new connections, startup, hosts file, temps, sustained load)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+dc-core = { workspace = true }
+notify = { workspace = true }
+winreg = { workspace = true }
