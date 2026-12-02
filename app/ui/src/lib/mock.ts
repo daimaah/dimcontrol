@@ -140,6 +140,7 @@ function mockProcesses(_snap: Snapshot): ProcessInfo[] {
     memoryBytes: mem * 1024 * 1024,
     diskReadBps: rand(0, 300_000),
     diskWriteBps: rand(0, 200_000),
+    netBps: rand(0, 2_500_000),
     connections:
       i % 3 === 0
         ? [

@@ -118,6 +118,7 @@
     signature: string | null;
     cpu: number;
     mem: number;
+    net: number;
     conns: number;
     count: number;
     procs: ProcessInfo[];
@@ -151,11 +152,12 @@
       let g = map.get(key);
       if (!g) {
         const base = p.path ? (p.path.split(/[\\/]/).pop() ?? p.name) : p.name;
-        g = { key, name: base, path: p.path ?? null, publisher: null, signature: null, cpu: 0, mem: 0, conns: 0, count: 0, procs: [], history: [] };
+        g = { key, name: base, path: p.path ?? null, publisher: null, signature: null, cpu: 0, mem: 0, net: 0, conns: 0, count: 0, procs: [], history: [] };
         map.set(key, g);
       }
       g.cpu += p.cpuUsage;
       g.mem += p.memoryBytes;
+      g.net += p.netBps;
       g.conns += p.connections.length;
       g.count += 1;
       g.procs.push(p);
@@ -289,7 +291,12 @@
               {fmtBytes(g.mem)}
               <span class="faint">{((100 * g.mem) / totalMem).toFixed(1)}%</span>
             </td>
-            <td class="num faint">{g.conns || ""}</td>
+            <td class="num">
+              {#if g.net >= 1}
+                <span style="color: var(--amber)">{fmtBps(g.net)}</span>
+              {/if}
+              <span class="faint">{g.conns || ""}</span>
+            </td>
             <td style="width: 140px">
               <Sparkline values={g.history} height={26} />
             </td>
@@ -410,7 +417,7 @@
           <th class="num" onclick={() => setSort("memoryBytes")}>Memory</th>
           <th class="num" onclick={() => setSort("diskReadBps")}>Disk R</th>
           <th class="num" onclick={() => setSort("diskWriteBps")}>Disk W</th>
-          <th class="no-sort num">Net</th>
+          <th class="num" onclick={() => setSort("netBps")}>Net</th>
           <th class="no-sort">Priority</th>
           <th class="no-sort"></th>
           <th class="no-sort"></th>
@@ -449,7 +456,12 @@
             </td>
             <td class="num faint">{fmtBps(p.diskReadBps)}</td>
             <td class="num faint">{fmtBps(p.diskWriteBps)}</td>
-            <td class="num faint">{p.connections.length || ""}</td>
+            <td class="num">
+              {#if p.netBps >= 1}
+                <span style="color: var(--amber)">{fmtBps(p.netBps)}</span>
+              {/if}
+              <span class="faint">{p.connections.length || ""}</span>
+            </td>
             <td>
               <select
                 style="padding: 2px 6px; font-size: 11.5px"

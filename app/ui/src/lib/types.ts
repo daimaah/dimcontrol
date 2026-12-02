@@ -34,6 +34,8 @@ export interface ProcessInfo {
   memoryBytes: number;
   diskReadBps: number;
   diskWriteBps: number;
+  /** Estimated network bytes/sec (IO-counter deltas; 0 until second tick). */
+  netBps: number;
   connections: NetConnection[];
   priorityClass: PriorityClass | null;
   /** Authenticode status of the executable: valid / unsigned / untrusted. */

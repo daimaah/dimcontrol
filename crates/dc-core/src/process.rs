@@ -30,6 +30,9 @@ pub struct ProcessInfo {
     pub memory_bytes: u64,
     pub disk_read_bps: f64,
     pub disk_write_bps: f64,
+    /// Estimated network bytes/sec (combined directions) from IO-counter
+    /// deltas — see `dc_collect::process_net`. 0 until the second tick.
+    pub net_bps: f64,
     pub connections: Vec<NetConnection>,
     /// Windows priority class, if readable.
     pub priority_class: Option<PriorityClass>,

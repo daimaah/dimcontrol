@@ -36,7 +36,9 @@ open source.
 - [ ] **Execution whitelist** — alert when an executable not seen before
       starts running (broader than the startup whitelist; needs a
       first-seen process baseline and tuning to stay useful).
-- [ ] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`).
+- [ ] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`)
+      — an IO-counter-based per-app *estimate* already ships (see the
+      GlassWire-inspired section); ETW adds exact per-direction accounting.
 - [x] IPv6 connection tables (TCP + UDP owner tables, `[::]:port` formatting).
 - [ ] Full CPU package temperatures — requires a signed kernel driver; planned
       as an **opt-in** component (downloaded separately, not bundled) to keep
@@ -51,6 +53,27 @@ open source.
       server (`rmcp` crate): "what spiked my CPU yesterday?" becomes answerable.
 - [ ] Widgets for external screens.
 - [ ] Browser-extension alerts.
+
+## GlassWire-inspired additions
+
+GlassWire overlaps DimControl in several places (per-app firewall = App
+Firewall, new-host alerts = connection alerts, remote monitoring = the planned
+DimControl Connect); its distinctive extras are network *accounting* and LAN
+*inventory*:
+
+- [x] **Per-app bandwidth** — estimated network bytes/sec per process via
+      `IO_COUNTERS` "Other bytes" deltas (no admin rights, no driver). It
+      cannot split upload/download or exclude non-network device I/O; precise
+      per-app, per-direction accounting stays planned via an elevated ETW
+      session (`Microsoft-Windows-Kernel-Network`).
+- [ ] **Usage table** — GlassWire's app × host data-usage matrix, backed by
+      the same ETW session (per-connection byte counters).
+- [ ] **Things** — LAN device inventory: periodic ARP sweep + reverse DNS +
+      MAC-vendor (OUI) lookup, "new device joined" alerts, offline detection.
+- [ ] **Bandwidth-hog alerts** — per-app sustained-rate and daily-quota
+      thresholds in the alert engine.
+- [ ] **Firewall event feed** — blocked connections surface in the Events
+      stream (WFP filter observations), not just manual block/unblock.
 
 ## Non-goals
 

@@ -8,6 +8,7 @@ pub mod battery;
 pub mod gpu;
 pub mod netstat;
 pub mod pdh;
+pub mod process_net;
 pub mod process_priority;
 pub mod sampler;
 pub mod system;

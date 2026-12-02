@@ -9,6 +9,7 @@ pub struct SystemCollector {
     nets: Networks,
     disks: Disks,
     exe_info: crate::authenticode::ExeInfoCache,
+    net_counter: crate::process_net::NetCounter,
 }
 
 impl SystemCollector {
@@ -18,6 +19,7 @@ impl SystemCollector {
             nets: Networks::new_with_refreshed_list(),
             disks: Disks::new_with_refreshed_list(),
             exe_info: crate::authenticode::ExeInfoCache::new(),
+            net_counter: crate::process_net::NetCounter::new(),
         }
     }
 
@@ -115,6 +117,8 @@ impl SystemCollector {
                     memory_bytes: p.memory(),
                     disk_read_bps: du.read_bytes as f64 / secs,
                     disk_write_bps: du.written_bytes as f64 / secs,
+                    // Filled in from IO-counter deltas below.
+                    net_bps: 0.0,
                     connections: Vec::new(),
                     priority_class: crate::process_priority::get(pid),
                     signature,
@@ -122,6 +126,11 @@ impl SystemCollector {
                 }
             })
             .collect();
+        let pids: Vec<u32> = procs.iter().map(|p| p.pid).collect();
+        let net_rates = self.net_counter.rates(&pids, secs);
+        for p in &mut procs {
+            p.net_bps = net_rates.get(&p.pid).copied().unwrap_or(0.0);
+        }
         procs.sort_by(|a, b| {
             b.cpu_usage
                 .partial_cmp(&a.cpu_usage)

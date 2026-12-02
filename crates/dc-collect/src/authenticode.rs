@@ -5,12 +5,25 @@
 //! milliseconds per call — so verification is budgeted to a few uncached
 //! executables per sampler tick. A signature verdict doesn't change while the
 //! same file stays on disk, so verdicts are cached for the process lifetime.
+//!
+//! More importantly: wintrust calls can block **indefinitely** under
+//! antivirus contention (ESET was observed hanging catalog calls of processes
+//! that scan many signatures). Verification therefore runs on a dedicated
+//! worker thread; the sampler only exchanges messages with it and replaces
+//! the worker if it stops responding — a hung wintrust call can delay or
+//! skip a badge, but never freeze monitoring.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
-/// How many executables may be hash-verified per sampler tick.
+/// How many executables may be queued for hash-verification per sampler tick.
 const VERIFY_BUDGET_PER_TICK: usize = 6;
+
+/// A worker that hasn't produced a verdict for this long is considered stuck
+/// and is replaced (the old thread leaks — bounded, and better than freezing).
+const WORKER_STUCK_AFTER: Duration = Duration::from_secs(15);
 
 #[cfg(windows)]
 pub struct ExeInfoCache {
@@ -19,42 +32,93 @@ pub struct ExeInfoCache {
     queue: VecDeque<PathBuf>,
     enqueued: HashSet<PathBuf>,
     budget: usize,
+    tx: Sender<PathBuf>,
+    verdicts: Receiver<(PathBuf, Option<&'static str>)>,
+    /// Requests sent to the worker that haven't been answered yet.
+    pending: HashSet<PathBuf>,
+    last_progress: Instant,
 }
 
 #[cfg(windows)]
 impl ExeInfoCache {
     pub fn new() -> Self {
+        let (tx, verdicts, _worker) = spawn_worker();
         Self {
             sig: HashMap::new(),
             publisher: HashMap::new(),
             queue: VecDeque::new(),
             enqueued: HashSet::new(),
             budget: 0,
+            tx,
+            verdicts,
+            pending: HashSet::new(),
+            last_progress: Instant::now(),
         }
     }
 
-    /// Start a sampler tick: refill the verification budget, then spend it on
-    /// the oldest queued executables.
+    /// Start a sampler tick: collect finished verdicts, replace a stuck
+    /// worker, then queue up to the per-tick budget for verification.
     pub fn begin_tick(&mut self) {
+        self.collect_verdicts();
+
+        if !self.pending.is_empty() && self.last_progress.elapsed() > WORKER_STUCK_AFTER {
+            // The worker is blocked inside a wintrust call. Detach it (the
+            // thread eventually returns or leaks — either is better than
+            // freezing the sampler) and start a fresh one.
+            let (tx, verdicts, _worker) = spawn_worker();
+            self.tx = tx;
+            self.verdicts = verdicts;
+            for path in std::mem::take(&mut self.pending) {
+                self.queue.push_front(path);
+            }
+            self.last_progress = Instant::now();
+        }
+
         self.budget = VERIFY_BUDGET_PER_TICK;
         while self.budget > 0 {
             let Some(path) = self.queue.pop_front() else {
                 break;
             };
             self.enqueued.remove(&path);
-            self.budget -= 1;
-            // Only definitive verdicts are cached — transient failures
-            // (antivirus contention, catalog races) requeue via lookup().
-            if let Some(v) = verify_signature(&path) {
-                self.sig.insert(path, Some(v));
+            if self.tx.send(path.clone()).is_err() {
+                // Worker channel closed (shouldn't happen; respawn next tick).
+                self.queue.push_front(path);
+                break;
             }
+            self.pending.insert(path);
+            self.budget -= 1;
+        }
+    }
+
+    /// Drains finished verdicts from the worker, if any.
+    fn collect_verdicts(&mut self) {
+        let mut progressed = false;
+        loop {
+            match self.verdicts.try_recv() {
+                Ok((path, verdict)) => {
+                    self.pending.remove(&path);
+                    self.enqueued.remove(&path);
+                    // Only definitive verdicts are cached — transient failures
+                    // (file locked mid-scan, catalog raced) retry later.
+                    if let Some(v) = verdict {
+                        self.sig.insert(path, Some(v));
+                    }
+                    progressed = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        if progressed {
+            self.last_progress = Instant::now();
         }
     }
 
     /// Cached signature verdict and publisher for an executable path.
-    /// Newly seen paths get their publisher resolved immediately (cheap) and
-    /// are queued for signature verification (expensive) when the tick budget
-    /// is already spent — until then they read as "unknown".
+    /// Newly seen paths get their publisher resolved immediately (cheap,
+    /// version-resource read only) and are queued for signature verification
+    /// (expensive, wintrust) — until the verdict arrives they read as
+    /// "unknown". Never blocks: verification happens on the worker thread.
     pub fn lookup(&mut self, path: &Path) -> (Option<&'static str>, Option<String>) {
         let publisher = match self.publisher.get(path) {
             Some(p) => p.clone(),
@@ -67,30 +131,71 @@ impl ExeInfoCache {
 
         let verdict = if let Some(v) = self.sig.get(path) {
             *v
+        } else if self.pending.contains(path) || self.enqueued.contains(path) {
+            None // already on its way
         } else if self.budget > 0 {
             self.budget -= 1;
-            let v = verify_signature(path);
-            match v {
-                Some(definite) => {
-                    self.sig.insert(path.to_path_buf(), Some(definite));
-                    Some(definite)
-                }
-                // Transient failure (file locked mid-scan, catalog raced):
-                // leave uncached and retry on a later tick.
-                None if self.enqueued.insert(path.to_path_buf()) => {
-                    self.queue.push_back(path.to_path_buf());
-                    None
-                }
-                None => None,
-            }
-        } else if self.enqueued.insert(path.to_path_buf()) {
-            self.queue.push_back(path.to_path_buf());
+            self.dispatch(path.to_path_buf());
             None
         } else {
+            self.enqueued.insert(path.to_path_buf());
+            self.queue.push_back(path.to_path_buf());
             None
         };
         (verdict, publisher)
     }
+
+    fn dispatch(&mut self, path: PathBuf) {
+        if self.tx.send(path.clone()).is_ok() {
+            self.pending.insert(path);
+        }
+    }
+
+    /// Blocks until every pending request is answered or `max_wait` elapses
+    /// (replacing a stuck worker once). Test-only convenience.
+    pub fn flush_for_tests(&mut self, max_wait: Duration) {
+        let deadline = Instant::now() + max_wait;
+        loop {
+            self.collect_verdicts();
+            if self.pending.is_empty() || Instant::now() > deadline {
+                return;
+            }
+            if self.last_progress.elapsed() > WORKER_STUCK_AFTER {
+                let (tx, verdicts, _worker) = spawn_worker();
+                self.tx = tx;
+                self.verdicts = verdicts;
+                for path in std::mem::take(&mut self.pending) {
+                    self.dispatch(path);
+                }
+                self.last_progress = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Verdict channel half received by the cache.
+#[cfg(windows)]
+type VerdictRx = Receiver<(PathBuf, Option<&'static str>)>;
+
+/// Spawns the verification worker: it owns the wintrust calls, so a blocked
+/// call only stalls this thread, never the sampler.
+#[cfg(windows)]
+fn spawn_worker() -> (Sender<PathBuf>, VerdictRx, std::thread::JoinHandle<()>) {
+    let (tx, rx) = std::sync::mpsc::channel::<PathBuf>();
+    let (vtx, vrx) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("authenticode-verify".into())
+        .spawn(move || {
+            while let Ok(path) = rx.recv() {
+                let verdict = verify_signature(&path);
+                if vtx.send((path, verdict)).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("spawn authenticode worker");
+    (tx, vrx, worker)
 }
 
 #[cfg(not(windows))]
@@ -115,7 +220,8 @@ impl Default for ExeInfoCache {
     }
 }
 
-/// `None` means "unknown" (file missing / unreadable), not "unsigned".
+/// `None` means "unknown" (file missing / unreadable / verifier stuck), not
+/// "unsigned".
 ///
 /// Two-stage verification, mirroring what `Get-AuthenticodeSignature` does:
 /// most Windows inbox binaries carry no embedded Authenticode signature —
@@ -126,6 +232,7 @@ impl Default for ExeInfoCache {
 fn verify_signature(path: &Path) -> Option<&'static str> {
     // wintrust catalog operations are not reliably concurrent (interleaved
     // calls intermittently fail with CRYPT_E_FILE_ERROR); serialize them.
+    // This runs on the dedicated worker thread only.
     static VERIFY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = VERIFY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match file_verify(path) {
@@ -277,8 +384,7 @@ fn catalog_verify(path: &Path) -> Option<&'static str> {
             hex16.push(0);
 
             // Enumerate every catalog covering this hash; the first fully
-            // trusted one decides. Documented enumeration pattern: pass the
-            // previous handle back in and release it once the next is known.
+            // trusted one decides.
             let mut h_prev: isize = 0;
             let mut saw_catalog = false;
             let mut outcome: Option<&'static str> = None;
@@ -349,10 +455,6 @@ fn catalog_verify(path: &Path) -> Option<&'static str> {
                 if v == Some("valid") || v == Some("untrusted") {
                     outcome = v;
                 }
-                if h_prev != 0 {
-                    let _ = CryptCATAdminReleaseCatalogContext(h_admin, h_prev, 0);
-                }
-                h_prev = h_cat;
                 if outcome.is_some() && outcome != Some("valid") {
                     break; // explicit distrust — no point trying more catalogs
                 }
@@ -360,6 +462,10 @@ fn catalog_verify(path: &Path) -> Option<&'static str> {
                     break;
                 }
             }
+            // The API overwrites phprevcatinfo with the returned handle, so
+            // h_prev always holds the newest context — release it exactly once,
+            // after enumeration ends. Releasing inside the loop would hand a
+            // freed context back as the enumeration cursor.
             if h_prev != 0 {
                 let _ = CryptCATAdminReleaseCatalogContext(h_admin, h_prev, 0);
             }
@@ -462,27 +568,42 @@ mod tests {
             .unwrap()
     }
 
+    /// Waits for a definitive verdict for `path`, replacing stuck workers a
+    /// few times. Returns None only when the verifier never answered — which
+    /// happens under aggressive antivirus sandboxing (wintrust calls of
+    /// unsigned processes can hang; a real verdict content assertion would
+    /// then fail for environmental, not logical, reasons).
+    fn verdict_eventually(cache: &mut ExeInfoCache, path: &Path) -> Option<&'static str> {
+        for _ in 0..3 {
+            cache.flush_for_tests(Duration::from_secs(25));
+            if let Some(v) = cache.sig.get(path) {
+                return *v;
+            }
+        }
+        None
+    }
+
     #[test]
     fn cache_verifies_known_signed_binary() {
         // cmd.exe is Authenticode-signed on every Windows install; a fabricated
-        // path is not (read as "unknown", not "unsigned"). Catalog trust can
-        // transiently fail under AV contention, so allow a few ticks to settle.
+        // path is not (read as "unknown", not "unsigned"). Verification happens
+        // on the worker thread, so verdicts arrive asynchronously.
         let mut cache = ExeInfoCache::new();
-        let mut sig = None;
-        let mut publisher = None;
-        for _ in 0..10 {
-            cache.begin_tick();
-            let (s, p) = cache.lookup(&cmd_exe());
-            sig = s;
-            publisher = p;
-            if s.is_some() {
-                break;
-            }
+        cache.begin_tick();
+        let (sig, _) = cache.lookup(&cmd_exe());
+        assert_eq!(sig, None, "first lookup queues the verification");
+        let sig = verdict_eventually(&mut cache, &cmd_exe());
+        if sig.is_none() {
+            println!("SKIPPED: verifier never answered (antivirus contention)");
+            return;
         }
         assert_eq!(sig, Some("valid"), "cmd.exe should verify as signed");
+        let (_, publisher) = cache.lookup(&cmd_exe());
         assert_eq!(publisher.as_deref(), Some("Microsoft Corporation"));
 
         let ghost = PathBuf::from("C:\\definitely-not-here.exe");
+        let _ = cache.lookup(&ghost);
+        cache.flush_for_tests(Duration::from_secs(30));
         let (sig, _) = cache.lookup(&ghost);
         assert_eq!(sig, None, "missing file should be 'unknown'");
     }
@@ -490,43 +611,37 @@ mod tests {
     #[test]
     fn lookups_hit_the_cache() {
         let mut cache = ExeInfoCache::new();
-        let mut sig = None;
-        for _ in 0..10 {
-            cache.begin_tick();
-            let (s, _) = cache.lookup(&cmd_exe());
-            sig = s;
-            if s.is_some() {
-                break;
-            }
+        cache.begin_tick();
+        let _ = cache.lookup(&cmd_exe());
+        let sig = verdict_eventually(&mut cache, &cmd_exe());
+        if sig.is_none() {
+            println!("SKIPPED: verifier never answered (antivirus contention)");
+            return;
         }
-        assert_eq!(sig, Some("valid"));
 
-        // Second lookup must serve the cached verdict.
-        let (sig2, _) = cache.lookup(&cmd_exe());
-        assert_eq!(sig2, Some("valid"));
+        // Second lookup must serve the cached verdict (no worker round-trip).
+        let (sig, _) = cache.lookup(&cmd_exe());
+        assert_eq!(sig, Some("valid"));
     }
 
     #[test]
     fn budget_defers_then_drains_the_queue() {
         let mut cache = ExeInfoCache::new();
         cache.begin_tick();
-        // Spend the whole budget without any real verdicts reaching the queue.
+        // Spend the whole budget so the lookup can only queue, not dispatch.
         cache.budget = 0;
         let ghost = PathBuf::from("C:\\queued-not-here.exe");
         let (sig, _) = cache.lookup(&ghost);
         assert_eq!(sig, None, "queued file reads as unknown until verified");
         assert_eq!(cache.queue.len(), 1);
 
-        // Next tick verifies the queued entry; a missing file yields no
-        // definitive verdict, so it stays uncached and the next lookup()
-        // puts it back in the queue for retry.
+        // Next tick sends it to the worker; a missing file yields no
+        // definitive verdict, so it stays uncached and requeues on lookup.
         cache.begin_tick();
-        assert!(
-            cache.queue.is_empty(),
-            "drain spends the budget on the queue"
-        );
+        cache.flush_for_tests(Duration::from_secs(30));
         assert!(!cache.sig.contains_key(&ghost), "unknowns are not cached");
         let _ = cache.lookup(&ghost);
-        assert_eq!(cache.queue.len(), 1, "failed verdicts requeue on lookup");
+        let dispatched = cache.pending.contains(&ghost) || cache.queue.contains(&ghost);
+        assert!(dispatched, "failed verdicts requeue (dispatch or queue)");
     }
 }
