@@ -16,6 +16,7 @@
     { value: "new-connection", label: "Network" },
     { value: "startup-change", label: "Startup" },
     { value: "hosts-file-change", label: "Hosts" },
+    { value: "first-run", label: "New app" },
     { value: "temperature", label: "Temperature" },
     { value: "resource", label: "Resource" },
   ];
@@ -83,6 +84,8 @@
         return "Startup";
       case "hosts-file-change":
         return "Hosts";
+      case "first-run":
+        return "New app";
       case "temperature":
         return "Temperature";
       default:

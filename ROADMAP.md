@@ -33,9 +33,11 @@ open source.
       (Settings → Startup whitelist, with a "trust all current items"
       seeder; Events page offers a one-click Whitelist button). Whitelisted
       additions stay Info-level.
-- [ ] **Execution whitelist** — alert when an executable not seen before
-      starts running (broader than the startup whitelist; needs a
-      first-seen process baseline and tuning to stay useful).
+- [x] **Execution whitelist** — alert when an executable not seen before
+      starts running. The baseline (persisted `seen_apps` table) is seeded
+      silently from everything running on first launch, so only genuinely
+      new executables alert; alerts are Info-level "First run detected"
+      with a per-tick flood cap. Toggle: Settings → Alerts → First runs.
 - [ ] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`)
       — an IO-counter-based per-app *estimate* already ships (see the
       GlassWire-inspired section); ETW adds exact per-direction accounting.

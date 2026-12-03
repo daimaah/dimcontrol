@@ -8,6 +8,8 @@ pub enum AlertKind {
     HostsFileChange,
     Temperature,
     Resource,
+    /// An executable ran that was never seen before on this machine.
+    FirstRun,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

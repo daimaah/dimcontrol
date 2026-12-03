@@ -148,6 +148,17 @@
       </div>
       <div class="setting-row">
         <div>
+          <div class="main">First runs</div>
+          <div class="setting-desc">
+            Alert when an executable runs that DimControl has never seen on
+            this machine. Everything running today was recorded silently on
+            first launch, so only genuinely new apps alert.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.alerts.firstRuns} />
+      </div>
+      <div class="setting-row">
+        <div>
           <div class="main">Temperature threshold</div>
           <div class="setting-desc">0 disables temperature alerts.</div>
         </div>

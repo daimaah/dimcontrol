@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS startup_whitelist (
     app_path  TEXT PRIMARY KEY,
     added_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS seen_apps (
+    app_path      TEXT PRIMARY KEY,
+    first_seen_ms INTEGER NOT NULL
+);
 ";
 
 pub struct Store {
@@ -288,7 +292,6 @@ impl Store {
         )?;
         Ok(())
     }
-
     pub fn whitelist_remove(&self, app_path: &str) -> rusqlite::Result<usize> {
         self.conn.execute(
             "DELETE FROM startup_whitelist WHERE app_path = ?1",
@@ -316,6 +319,22 @@ impl Store {
             .prepare_cached("SELECT 1 FROM startup_whitelist WHERE app_path = ?1 LIMIT 1")?;
         stmt.exists(params![app_path.to_lowercase()])
     }
+
+    /// Record an executable as seen (idempotent) for the first-run baseline.
+    pub fn seen_apps_insert(&self, app_path: &str, first_seen_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO seen_apps (app_path, first_seen_ms) VALUES (?1, ?2)",
+            params![app_path.to_lowercase(), first_seen_ms],
+        )?;
+        Ok(())
+    }
+
+    /// All known executables (lowercased) for seeding the in-memory baseline.
+    pub fn seen_apps_all(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT app_path FROM seen_apps")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
 }
 
 #[cfg(test)]
@@ -324,6 +343,14 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn seen_apps_idempotent_and_listed() {
+        let s = store();
+        s.seen_apps_insert("C:\\Tools\\App.exe", 1).unwrap();
+        s.seen_apps_insert("c:\\tools\\app.exe", 2).unwrap(); // same lowercase key
+        assert_eq!(s.seen_apps_all().unwrap(), vec!["c:\\tools\\app.exe"]);
     }
 
     #[test]

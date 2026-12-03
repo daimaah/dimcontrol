@@ -46,6 +46,15 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
                 .collect::<HashSet<String>>(),
         ))
     };
+    // First-run baseline: executables seen running before (persisted).
+    let seen_apps = {
+        let paths = store
+            .lock()
+            .map_err(|e| format!("open store: {e}"))?
+            .seen_apps_all()
+            .unwrap_or_default();
+        Arc::new(RwLock::new(paths.into_iter().collect::<HashSet<String>>()))
+    };
 
     let (tick_tx, tick_rx) = watch::channel(Arc::new(Tick::default()));
     let (alert_tx, alert_rx) = mpsc::channel::<AlertEvent>(256);
@@ -55,6 +64,7 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
         dc_collect::Sampler::new(
             settings.clone(),
             startup_whitelist.clone(),
+            seen_apps.clone(),
             paused.clone(),
             tick_tx,
             alert_tx,
@@ -160,10 +170,16 @@ async fn forwarder(
 async fn persist_event(store: Arc<Mutex<Store>>, mut ev: AlertEvent) -> AlertEvent {
     let ev_ref = ev.clone();
     let id = tauri::async_runtime::spawn_blocking(move || {
-        store
-            .lock()
-            .ok()
-            .and_then(|guard| guard.insert_event(&ev_ref).ok())
+        let guard = store.lock().ok()?;
+        let id = guard.insert_event(&ev_ref).ok();
+        // First-run alerts extend the persisted baseline so the same
+        // executable never alerts again.
+        if ev_ref.kind == dc_core::AlertKind::FirstRun {
+            if let Some(path) = &ev_ref.app_path {
+                let _ = guard.seen_apps_insert(path, ev_ref.timestamp_ms);
+            }
+        }
+        id
     })
     .await
     .ok()

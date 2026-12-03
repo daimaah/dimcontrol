@@ -26,6 +26,7 @@ const mockSettings: Settings = {
     newConnections: true,
     startupChanges: true,
     hostsFileChanges: true,
+    firstRuns: true,
     temperatureThresholdC: 85,
     cpuThresholdPct: 0,
     memoryThresholdPct: 0,

@@ -133,7 +133,8 @@ export type AlertKind =
   | "startup-change"
   | "hosts-file-change"
   | "temperature"
-  | "resource";
+  | "resource"
+  | "first-run";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -171,6 +172,7 @@ export interface AlertSettings {
   newConnections: boolean;
   startupChanges: boolean;
   hostsFileChanges: boolean;
+  firstRuns: boolean;
   temperatureThresholdC: number;
   cpuThresholdPct: number;
   memoryThresholdPct: number;

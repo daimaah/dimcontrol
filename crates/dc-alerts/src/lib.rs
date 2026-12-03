@@ -25,10 +25,14 @@ pub struct AlertEngine {
     /// Lowercased executable paths the user has approved. Startup items whose
     /// extracted exe is NOT here alert as "unknown".
     whitelist: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables seen running before (persisted first-run
+    /// baseline), shared with the app layer which loads/saves it.
+    seen_apps: Arc<RwLock<HashSet<String>>>,
     hosts_rx: Option<mpsc::Receiver<(u64, i64)>>,
     _watcher: Option<notify::RecommendedWatcher>,
     seen_conns: HashSet<(String, String)>,
     conns_baseline_done: bool,
+    seen_apps_done: bool,
     startup_baseline: HashSet<String>,
     startup_done: bool,
     hosts_hash: u64,
@@ -42,15 +46,21 @@ pub struct AlertEngine {
 }
 
 impl AlertEngine {
-    pub fn new(settings: Arc<RwLock<Settings>>, whitelist: Arc<RwLock<HashSet<String>>>) -> Self {
+    pub fn new(
+        settings: Arc<RwLock<Settings>>,
+        whitelist: Arc<RwLock<HashSet<String>>>,
+        seen_apps: Arc<RwLock<HashSet<String>>>,
+    ) -> Self {
         let (hosts_rx, watcher) = hosts::spawn_watcher();
         Self {
             settings,
             whitelist,
+            seen_apps,
             hosts_rx,
             _watcher: watcher,
             seen_conns: HashSet::new(),
             conns_baseline_done: false,
+            seen_apps_done: false,
             startup_baseline: HashSet::new(),
             startup_done: false,
             hosts_hash: 0,
@@ -110,6 +120,9 @@ impl AlertEngine {
         }
         if cfg.new_connections {
             self.check_connections(procs, now_ms, &mut out);
+        }
+        if cfg.first_runs {
+            self.check_first_runs(procs, now_ms, &mut out);
         }
         if cfg.temperature_threshold_c > 0.0 {
             self.check_temps(snap, now_ms, &cfg.temperature_threshold_c, &mut out);
@@ -183,6 +196,59 @@ impl AlertEngine {
                 format!("{app} connected to {host}"),
                 Some(ident.clone()),
             ));
+        }
+    }
+
+    /// First-run detection: alert once per executable path that was never
+    /// seen running before (execution whitelist / first-seen baseline).
+    /// The first enabled tick silently adopts everything currently running,
+    /// so the existing population never alerts — only genuinely new
+    /// executables do.
+    fn check_first_runs(&mut self, procs: &[ProcessInfo], now_ms: i64, out: &mut Vec<AlertEvent>) {
+        if !self.seen_apps_done {
+            if let Ok(mut seen) = self.seen_apps.write() {
+                for p in procs {
+                    if let Some(path) = &p.path {
+                        seen.insert(path.to_ascii_lowercase());
+                    }
+                }
+            }
+            self.seen_apps_done = true;
+            return;
+        }
+
+        // An installer can legitimately spawn dozens of new executables at
+        // once; record all of them, but don't flood the event stream.
+        const MAX_ALERTS_PER_TICK: usize = 8;
+        let mut alerted = 0;
+        for p in procs {
+            let Some(path) = &p.path else { continue };
+            let key = path.to_ascii_lowercase();
+            let unseen = self
+                .seen_apps
+                .read()
+                .map(|seen| !seen.contains(&key))
+                .unwrap_or(false);
+            if !unseen {
+                continue;
+            }
+            // Record immediately so the same path never double-alerts, even
+            // if the persistence side lags behind.
+            if let Ok(mut seen) = self.seen_apps.write() {
+                seen.insert(key);
+            }
+            if alerted < MAX_ALERTS_PER_TICK {
+                alerted += 1;
+                let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_string();
+                out.push(make_event(
+                    now_ms,
+                    AlertKind::FirstRun,
+                    Severity::Info,
+                    "First run detected",
+                    format!("{name} is running for the first time since DimControl started tracking applications."),
+                    Some(path.clone()),
+                ));
+            }
         }
     }
 
@@ -357,6 +423,7 @@ mod tests {
         AlertEngine::new(
             Arc::new(RwLock::new(Settings::default())),
             Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
         )
     }
 
@@ -505,5 +572,74 @@ mod tests {
         }
         assert_eq!(got.len(), 1, "exactly one alert within the window");
         assert_eq!(got[0].kind, AlertKind::Resource);
+    }
+
+    fn proc_at(path: &str) -> ProcessInfo {
+        ProcessInfo {
+            path: Some(path.into()),
+            name: path.rsplit(['\\', '/']).next().unwrap_or(path).into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn first_run_adopts_baseline_then_alerts_once() {
+        let mut e = engine();
+        let s = snap(1.0, 1.0);
+        let t = 1_000_000;
+
+        // Tick 1 seeds the baseline: nothing alerts for what already runs.
+        let baseline = vec![proc_at("C:\\Windows\\explorer.exe")];
+        let events = e.check(&s, &baseline, t);
+        assert!(
+            events.iter().all(|ev| ev.kind != AlertKind::FirstRun),
+            "baseline adoption must be silent"
+        );
+
+        // Tick 2: a brand-new executable appears — exactly one alert.
+        let procs = vec![
+            proc_at("C:\\Windows\\explorer.exe"),
+            proc_at("C:\\Tools\\brand-new.exe"),
+        ];
+        let events = e.check(&s, &procs, t + 1000);
+        let runs: Vec<_> = events
+            .iter()
+            .filter(|ev| ev.kind == AlertKind::FirstRun)
+            .collect();
+        assert_eq!(runs.len(), 1, "one alert for the new executable");
+        assert_eq!(
+            runs[0].app_path.as_deref(),
+            Some("C:\\Tools\\brand-new.exe")
+        );
+
+        // Tick 3: recorded as seen — no duplicates.
+        let events = e.check(&s, &procs, t + 2000);
+        assert!(
+            events.iter().all(|ev| ev.kind != AlertKind::FirstRun),
+            "the same path must not alert twice"
+        );
+    }
+
+    #[test]
+    fn first_run_respects_the_toggle() {
+        let mut e = engine();
+        let settings = Settings {
+            alerts: AlertSettings {
+                first_runs: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        e.settings = Arc::new(RwLock::new(settings));
+        let s = snap(1.0, 1.0);
+        let t = 1_000_000;
+        let baseline = vec![proc_at("C:\\Windows\\explorer.exe")];
+        let _ = e.check(&s, &baseline, t);
+        let procs = vec![proc_at("C:\\Tools\\disabled-new.exe")];
+        let events = e.check(&s, &procs, t + 1000);
+        assert!(
+            events.iter().all(|ev| ev.kind != AlertKind::FirstRun),
+            "first_runs=false must suppress first-run alerts"
+        );
     }
 }

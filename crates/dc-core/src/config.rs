@@ -18,6 +18,8 @@ pub struct AlertSettings {
     pub new_connections: bool,
     pub startup_changes: bool,
     pub hosts_file_changes: bool,
+    /// Alert when an executable runs that was never seen before.
+    pub first_runs: bool,
     /// Celsius; 0 disables.
     pub temperature_threshold_c: f32,
     /// Percent of total CPU; 0 disables.
@@ -34,6 +36,7 @@ impl Default for AlertSettings {
             new_connections: true,
             startup_changes: true,
             hosts_file_changes: true,
+            first_runs: true,
             temperature_threshold_c: 85.0,
             cpu_threshold_pct: 0.0,
             memory_threshold_pct: 0.0,

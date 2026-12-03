@@ -17,6 +17,9 @@ pub struct Sampler {
     /// Lowercased whitelisted startup executables, shared with the app layer
     /// (which updates it when the user edits the whitelist).
     startup_whitelist: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables seen running before (first-run baseline),
+    /// loaded from the store by the app layer and persisted by it.
+    seen_apps: Arc<RwLock<HashSet<String>>>,
     paused: Arc<AtomicBool>,
     tick_tx: watch::Sender<Arc<Tick>>,
     alert_tx: mpsc::Sender<AlertEvent>,
@@ -69,6 +72,7 @@ impl Sampler {
     pub fn new(
         settings: Arc<RwLock<Settings>>,
         startup_whitelist: Arc<RwLock<HashSet<String>>>,
+        seen_apps: Arc<RwLock<HashSet<String>>>,
         paused: Arc<AtomicBool>,
         tick_tx: watch::Sender<Arc<Tick>>,
         alert_tx: mpsc::Sender<AlertEvent>,
@@ -77,6 +81,7 @@ impl Sampler {
         Self {
             settings,
             startup_whitelist,
+            seen_apps,
             paused,
             tick_tx,
             alert_tx,
@@ -89,7 +94,11 @@ impl Sampler {
         let pdh_mon = pdh::PdhMon::new();
         let mut gpu_collector = gpu::GpuCollector::new();
         let mut temp_collector = temps::TempCollector::new();
-        let mut engine = AlertEngine::new(self.settings.clone(), self.startup_whitelist.clone());
+        let mut engine = AlertEngine::new(
+            self.settings.clone(),
+            self.startup_whitelist.clone(),
+            self.seen_apps.clone(),
+        );
 
         let mut aggs: HashMap<String, MinuteAgg> = HashMap::new();
         let mut current_minute = 0i64;
