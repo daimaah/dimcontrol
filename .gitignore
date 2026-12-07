@@ -7,3 +7,4 @@ app/src-tauri/gen/
 *.log
 .history/
 .ds-receipts/
+.zcode/
