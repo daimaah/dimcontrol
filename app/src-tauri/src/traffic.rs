@@ -1,0 +1,217 @@
+//! Traffic monitoring IPC: exact per-app up/down bytes via the elevated
+//! helper's ETW session (`--traffic-session`). Unlike the firewall apply,
+//! the elevated process is long-running, so we do NOT wait on it — we
+//! poll its snapshot file and stop it cooperatively via a stop file.
+
+use crate::state::AppState;
+use dc_core::TrafficSnapshot;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use tauri::State;
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join("app.dimcontrol.desktop"))
+        .unwrap_or_default()
+}
+
+fn snapshot_path() -> PathBuf {
+    data_dir().join("traffic-snapshot.json")
+}
+
+fn stop_path() -> PathBuf {
+    data_dir().join("traffic-stop.json")
+}
+
+fn helper_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("dimcontrol-firewall-helper.exe")))
+        .unwrap_or_else(|| PathBuf::from("dimcontrol-firewall-helper.exe"))
+}
+
+/// Whether the helper session is alive: the snapshot was updated recently.
+fn session_alive(snapshot: Option<&TrafficSnapshot>) -> bool {
+    match snapshot {
+        Some(s) => {
+            let age = now_ms() - s.updated_ms;
+            (0..15_000).contains(&age)
+        }
+        None => false,
+    }
+}
+
+fn read_snapshot() -> Option<TrafficSnapshot> {
+    let bytes = std::fs::read(snapshot_path()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficStatus {
+    active: bool,
+    helper_found: bool,
+    session_start_ms: Option<i64>,
+    updated_ms: Option<i64>,
+    pid_count: Option<u32>,
+}
+
+#[tauri::command]
+pub fn traffic_status() -> TrafficStatus {
+    let snapshot = read_snapshot();
+    TrafficStatus {
+        active: session_alive(snapshot.as_ref()),
+        helper_found: helper_path().exists(),
+        session_start_ms: snapshot.as_ref().map(|s| s.session_start_ms),
+        updated_ms: snapshot.as_ref().map(|s| s.updated_ms),
+        pid_count: snapshot.as_ref().map(|s| s.pid_count),
+    }
+}
+
+/// Starts the elevated ETW session (UAC prompt). No-op if already alive.
+#[tauri::command]
+pub fn traffic_start() -> Result<TrafficStatus, String> {
+    let existing = read_snapshot();
+    if session_alive(existing.as_ref()) {
+        return Ok(traffic_status());
+    }
+    let helper = helper_path();
+    if !helper.exists() {
+        return Err("Traffic helper binary not found next to the app".into());
+    }
+    // Clean stale stop/snapshot files from a previous session.
+    let _ = std::fs::remove_file(stop_path());
+    let _ = std::fs::remove_file(snapshot_path());
+    crate::firewall::run_elevated_detached(
+        &helper,
+        &format!(
+            "--traffic-session \"{}\" \"{}\"",
+            snapshot_path().display(),
+            stop_path().display()
+        ),
+    )?;
+    // Give the elevated helper a moment to write its initial snapshot.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let snapshot = read_snapshot();
+    if !session_alive(snapshot.as_ref()) {
+        return Err(
+            "The traffic session did not start — it may have been declined or blocked".into(),
+        );
+    }
+    Ok(traffic_status())
+}
+
+/// Signals the helper to stop (writes the stop file it polls).
+#[tauri::command]
+pub fn traffic_stop() -> Result<TrafficStatus, String> {
+    std::fs::write(stop_path(), b"{}").map_err(|e| format!("write stop file: {e}"))?;
+    Ok(traffic_status())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHost {
+    pub host: String,
+    pub sent: u64,
+    pub recv: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageApp {
+    pub name: String,
+    pub path: String,
+    pub sent: u64,
+    pub recv: u64,
+    pub hosts: Vec<UsageHost>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageResponse {
+    pub active: bool,
+    pub session_start_ms: Option<i64>,
+    pub updated_ms: Option<i64>,
+    pub apps: Vec<UsageApp>,
+}
+
+/// Per-application usage (session totals), resolving pids against the live
+/// process table and merging across instances of the same executable.
+#[tauri::command]
+pub fn traffic_usage(state: State<AppState>) -> UsageResponse {
+    let snapshot = read_snapshot();
+    let active = session_alive(snapshot.as_ref());
+    let Some(snapshot) = snapshot else {
+        return UsageResponse {
+            active,
+            session_start_ms: None,
+            updated_ms: None,
+            apps: Vec::new(),
+        };
+    };
+
+    // pid → (name, path) from the latest tick.
+    let tick = state.tick_rx.borrow().clone();
+    let mut pid_map: std::collections::HashMap<u32, (&String, &String)> =
+        std::collections::HashMap::new();
+    for p in tick.processes.iter() {
+        if let Some(path) = &p.path {
+            pid_map.entry(p.pid).or_insert((&p.name, path));
+        }
+    }
+
+    let mut apps: BTreeMap<String, UsageApp> = BTreeMap::new();
+    for (pid_str, t) in &snapshot.processes {
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        let Some((name, path)) = pid_map.get(&pid) else {
+            continue; // process exited; its totals vanish from the live view
+        };
+        let key = path.to_lowercase();
+        let entry = apps.entry(key).or_insert_with(|| UsageApp {
+            name: (*name).clone(),
+            path: (*path).clone(),
+            sent: 0,
+            recv: 0,
+            hosts: Vec::new(),
+        });
+        entry.sent += t.sent;
+        entry.recv += t.recv;
+        merge_hosts(&mut entry.hosts, &t.hosts);
+    }
+    let mut apps: Vec<UsageApp> = apps.into_values().collect();
+    apps.sort_by_key(|a| std::cmp::Reverse(a.sent + a.recv));
+
+    UsageResponse {
+        active,
+        session_start_ms: Some(snapshot.session_start_ms),
+        updated_ms: Some(snapshot.updated_ms),
+        apps,
+    }
+}
+
+fn merge_hosts(dst: &mut Vec<UsageHost>, src: &BTreeMap<String, [u64; 2]>) {
+    for (ip, [sent, recv]) in src {
+        if let Some(h) = dst.iter_mut().find(|h| h.host == *ip) {
+            h.sent += sent;
+            h.recv += recv;
+        } else {
+            dst.push(UsageHost {
+                host: ip.clone(),
+                sent: *sent,
+                recv: *recv,
+            });
+        }
+    }
+    dst.sort_by_key(|h| std::cmp::Reverse(h.sent + h.recv));
+    dst.truncate(64);
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}

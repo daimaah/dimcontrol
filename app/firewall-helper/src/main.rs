@@ -26,8 +26,20 @@ use dc_core::RuleFile;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+mod traffic_session;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    // Traffic-session mode: `--traffic-session <snapshot.json> <stop.json>`.
+    // Long-running (until the stop file appears), so it exits by itself and
+    // never writes the one-shot result file.
+    if args.len() == 4 && args[1] == "--traffic-session" {
+        std::process::exit(traffic_session::run_traffic_session(
+            PathBuf::from(&args[2]),
+            PathBuf::from(&args[3]),
+        ));
+    }
 
     // Validate the argument path BEFORE any I/O derives from it. On invalid
     // args there is no trusted path to write to — stderr is invisible in a

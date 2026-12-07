@@ -4,6 +4,7 @@
   import { ui } from "../lib/stores.svelte";
   import { fmtBytes, fmtBps, fmtDateTime } from "../lib/format";
   import Sparkline from "../components/Sparkline.svelte";
+  import { traffic, fmtRates } from "../lib/traffic.svelte";
   import {
     PRIORITY_CLASSES,
     type PriorityClass,
@@ -325,8 +326,13 @@
               <span class="faint">{((100 * g.mem) / totalMem).toFixed(1)}%</span>
             </td>
             <td class="num">
-              {#if g.net >= 1}
-                <span style="color: var(--amber)">{fmtBps(g.net)}</span>
+              {#if traffic.active && g.path && traffic.rates.get(g.path.toLowerCase())}
+                {@const r = traffic.rates.get(g.path.toLowerCase())!}
+                {#if r.down + r.up >= 1}
+                  <span style="color: var(--amber); white-space: nowrap">{fmtRates(r.down, r.up)}</span>
+                {/if}
+              {:else if g.net >= 1}
+                <span style="color: var(--amber)" title="IO-counter estimate (combined directions)">{fmtBps(g.net)}</span>
               {/if}
               <span class="faint">{g.conns || ""}</span>
             </td>
@@ -490,8 +496,13 @@
             <td class="num faint">{fmtBps(p.diskReadBps)}</td>
             <td class="num faint">{fmtBps(p.diskWriteBps)}</td>
             <td class="num">
-              {#if p.netBps >= 1}
-                <span style="color: var(--amber)">{fmtBps(p.netBps)}</span>
+              {#if traffic.active && p.path && traffic.rates.get(p.path.toLowerCase())}
+                {@const r = traffic.rates.get(p.path.toLowerCase())!}
+                {#if r.down + r.up >= 1}
+                  <span style="color: var(--amber); white-space: nowrap">{fmtRates(r.down, r.up)}</span>
+                {/if}
+              {:else if p.netBps >= 1}
+                <span style="color: var(--amber)" title="IO-counter estimate (combined directions)">{fmtBps(p.netBps)}</span>
               {/if}
               <span class="faint">{p.connections?.length || ""}</span>
             </td>

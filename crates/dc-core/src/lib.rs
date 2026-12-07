@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod process;
 pub mod snapshot;
 pub mod startup;
+pub mod traffic;
 
 pub use config::{AlertSettings, Settings};
 pub use events::{AlertEvent, AlertKind, Severity};
@@ -24,6 +25,7 @@ pub use snapshot::{
     BatteryInfo, CpuInfo, DiskInfo, GpuInfo, IoInfo, MemoryInfo, NetInfo, Snapshot, TempSample,
 };
 pub use startup::WhitelistEntry;
+pub use traffic::{PidTraffic, TrafficSnapshot};
 
 #[cfg(test)]
 mod tests {

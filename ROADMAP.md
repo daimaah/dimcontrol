@@ -38,9 +38,13 @@ open source.
       silently from everything running on first launch, so only genuinely
       new executables alert; alerts are Info-level "First run detected"
       with a per-tick flood cap. Toggle: Settings → Alerts → First runs.
-- [ ] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`)
-      — an IO-counter-based per-app *estimate* already ships (see the
-      GlassWire-inspired section); ETW adds exact per-direction accounting.
+- [x] Per-process network throughput via ETW (`Microsoft-Windows-Kernel-Network`)
+      — the elevated helper runs a real-time ETW session (ferrisetw consumer)
+      aggregating exact sent/received bytes per pid and per remote host into a
+      snapshot the app polls. Usage page: Start/Stop (one UAC prompt per
+      session), per-app totals with host breakdown; the Processes Net column
+      shows authoritative ↓/↑ rates while the session is active and
+      IO-counter estimates otherwise.
 - [x] IPv6 connection tables (TCP + UDP owner tables, `[::]:port` formatting).
 - [ ] Full CPU package temperatures — requires a signed kernel driver; planned
       as an **opt-in** component (downloaded separately, not bundled) to keep
@@ -63,13 +67,13 @@ Firewall, new-host alerts = connection alerts, remote monitoring = the planned
 DimControl Connect); its distinctive extras are network *accounting* and LAN
 *inventory*:
 
-- [x] **Per-app bandwidth** — estimated network bytes/sec per process via
-      `IO_COUNTERS` "Other bytes" deltas (no admin rights, no driver). It
-      cannot split upload/download or exclude non-network device I/O; precise
-      per-app, per-direction accounting stays planned via an elevated ETW
-      session (`Microsoft-Windows-Kernel-Network`).
-- [ ] **Usage table** — GlassWire's app × host data-usage matrix, backed by
-      the same ETW session (per-connection byte counters).
+- [x] **Per-app bandwidth** — two tiers: an always-on IO-counter estimate
+      (combined directions, no admin) and exact per-direction accounting via
+      the elevated ETW session (`Microsoft-Windows-Kernel-Network`) when the
+      user starts it from the Usage page.
+- [x] **Usage table** — GlassWire's app × host data-usage matrix, backed by
+      the same ETW session (session-lifetime totals; persistent usage history
+      is a future extension).
 - [ ] **Things** — LAN device inventory: periodic ARP sweep + reverse DNS +
       MAC-vendor (OUI) lookup, "new device joined" alerts, offline detection.
 - [ ] **Bandwidth-hog alerts** — per-app sustained-rate and daily-quota

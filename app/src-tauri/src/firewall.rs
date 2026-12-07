@@ -297,6 +297,41 @@ fn run_elevated(helper: &std::path::Path, rules_path: &std::path::Path) -> Resul
     }
 }
 
+/// Launches the helper elevated (UAC prompt) and returns immediately — used
+/// for the long-running traffic session, which we never wait on. The caller
+/// detects success via the session's snapshot file.
+pub fn run_elevated_detached(helper: &std::path::Path, args: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+
+    let file_w = wide0(&helper.to_string_lossy());
+    let verb_w = wide0("runas");
+    let params_w = wide0(args);
+
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        lpVerb: PCWSTR(verb_w.as_ptr()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: PCWSTR(params_w.as_ptr()),
+        nShow: 0, // SW_HIDE
+        ..Default::default()
+    };
+
+    // SAFETY: all pointers live across the call; without
+    // SEE_MASK_NOCLOSEPROCESS no process handle is returned to close.
+    unsafe {
+        ShellExecuteExW(&mut sei).map_err(|e| {
+            let hr = e.code().0 as u32;
+            if hr & 0xFFFF == 122 {
+                // ERROR_CANCELLED
+                "Administrator approval was declined".to_string()
+            } else {
+                format!("elevation failed: {e}")
+            }
+        })
+    }
+}
+
 fn wide0(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

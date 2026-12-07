@@ -7,6 +7,7 @@ mod firewall;
 mod priority;
 mod startup;
 mod state;
+mod traffic;
 mod tray;
 
 use tauri::{Manager, WindowEvent};
@@ -51,6 +52,10 @@ fn main() {
             startup::startup_whitelist_add,
             startup::startup_whitelist_remove,
             startup::startup_whitelist_seed,
+            traffic::traffic_status,
+            traffic::traffic_start,
+            traffic::traffic_stop,
+            traffic::traffic_usage,
         ])
         .setup(|app| {
             let app_state = state::init(app.handle())?;

@@ -206,3 +206,32 @@ export interface FirewallStatus {
   statusUpdatedMs: number | null;
   helperFound: boolean;
 }
+
+export interface TrafficStatus {
+  active: boolean;
+  helperFound: boolean;
+  sessionStartMs: number | null;
+  updatedMs: number | null;
+  pidCount: number | null;
+}
+
+export interface UsageHost {
+  host: string;
+  sent: number;
+  recv: number;
+}
+
+export interface UsageApp {
+  name: string;
+  path: string;
+  sent: number;
+  recv: number;
+  hosts: UsageHost[];
+}
+
+export interface UsageResponse {
+  active: boolean;
+  sessionStartMs: number | null;
+  updatedMs: number | null;
+  apps: UsageApp[];
+}
