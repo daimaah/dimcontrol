@@ -17,7 +17,9 @@ pub use events::{AlertEvent, AlertKind, Severity};
 pub use firewall::{FirewallRule, RuleFile, RULE_FILE_VERSION};
 pub use history::{MinuteRow, Point, SeriesResponse};
 pub use metrics::{gpu_key, temp_key, MetricDef, MetricUnit, METRICS};
-pub use process::{NetConnection, PriorityClass, PriorityRule, ProcessInfo, Proto, Tick};
+pub use process::{
+    ConnectionList, NetConnection, PriorityClass, PriorityRule, ProcessInfo, Proto, Tick,
+};
 pub use snapshot::{
     BatteryInfo, CpuInfo, DiskInfo, GpuInfo, IoInfo, MemoryInfo, NetInfo, Snapshot, TempSample,
 };

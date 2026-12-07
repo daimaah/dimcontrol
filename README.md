@@ -88,13 +88,29 @@ counters, one without WMI thermal zones shows no temperature charts.
 - No network calls are made by DimControl itself (it only *observes* your apps).
 - MIT licensed — fork it, audit it, ship it.
 
+## Resource usage
+
+Measured on a reference desktop (~1000 processes, 1 s sampling interval):
+
+- **CPU** — the sampler alternates light ticks (system-wide counters, ~1 s)
+  and heavy ticks (full process table, ~2 s). Both run in the low-tens of
+  milliseconds; wintrust signature verification is off-thread and budgeted, so
+  it can never stall monitoring. The `tick_timing` test enforces the budget.
+- **Disk writes** — history is minute aggregates (~15 rows/min) committed as
+  a single SQLite transaction per minute in WAL mode: roughly 2–3 MB/day,
+  ~60–90 MB per 30-day retention window including indexes. The daily prune
+  is one bulk DELETE. SSD endurance impact is negligible.
+- **Network** — DimControl makes no connections of its own; `processes`
+  emit only to the local UI every 2 s (connection lists omitted when empty).
+
 ## Known limitations (v1)
 
 - Full CPU package temperatures need a kernel driver (WinRing0-style), which
   Windows Defender flags as a vulnerable driver. DimControl v1 deliberately
   avoids that trade-off; see ROADMAP for the planned approach.
-- Per-process network throughput is not measured yet (connections are listed,
-  bytes/sec is system-wide). Planned via ETW in phase 2.
+- Per-process network rates are estimates from IO-counter deltas (combined
+  directions; includes some non-network device I/O). Exact per-direction
+  accounting is planned via ETW in phase 2.
 
 ## License
 

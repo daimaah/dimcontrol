@@ -128,14 +128,42 @@
   // Rolling per-app CPU history, fed from each processes tick.
   const historyByApp: Map<string, number[]> = new Map();
   const HISTORY_POINTS = 60;
+  // Apps that have fully exited still leave entries here; cap the map so a
+  // long session with many transient apps cannot grow it without bound.
+  const HISTORY_MAX_APPS = 500;
+
+  // Lowercased keys and basenames repeat across ticks — memoize both instead
+  // of regex-splitting ~1000 paths on every update.
+  const keyMemo = new Map<string, string>();
+  const baseMemo = new Map<string, string>();
+  function groupKey(p: ProcessInfo): string {
+    const raw = p.path ?? `name:${p.name}`;
+    let k = keyMemo.get(raw);
+    if (k === undefined) {
+      k = raw.toLowerCase();
+      keyMemo.set(raw, k);
+    }
+    return k;
+  }
+  function basename(p: ProcessInfo): string {
+    if (!p.path) return p.name;
+    let b = baseMemo.get(p.path);
+    if (b === undefined) {
+      b = p.path.split(/[\\/]/).pop() ?? p.name;
+      baseMemo.set(p.path, b);
+    }
+    return b;
+  }
 
   // Worst authenticode verdict across a group's instances.
   function worstSignature(procs: ProcessInfo[]): string | null {
-    const found = procs.map((p) => p.signature).filter((s): s is string => !!s);
-    for (const bad of ["untrusted", "unsigned"]) {
-      if (found.includes(bad)) return bad;
+    let any: string | null = null;
+    for (const p of procs) {
+      if (p.signature === "untrusted") return "untrusted";
+      if (p.signature === "unsigned") return "unsigned";
+      if (p.signature === "valid" && any === null) any = "valid";
     }
-    return found[0] ?? null;
+    return any;
   }
 
   function sigBadge(sig: string | null): { text: string; color: string } | null {
@@ -148,17 +176,16 @@
   const groups = $derived.by(() => {
     const map = new Map<string, Group>();
     for (const p of ui.processes) {
-      const key = (p.path ?? `name:${p.name}`).toLowerCase();
+      const key = groupKey(p);
       let g = map.get(key);
       if (!g) {
-        const base = p.path ? (p.path.split(/[\\/]/).pop() ?? p.name) : p.name;
-        g = { key, name: base, path: p.path ?? null, publisher: null, signature: null, cpu: 0, mem: 0, net: 0, conns: 0, count: 0, procs: [], history: [] };
+        g = { key, name: basename(p), path: p.path ?? null, publisher: null, signature: null, cpu: 0, mem: 0, net: 0, conns: 0, count: 0, procs: [], history: [] };
         map.set(key, g);
       }
       g.cpu += p.cpuUsage;
       g.mem += p.memoryBytes;
       g.net += p.netBps;
-      g.conns += p.connections.length;
+      g.conns += p.connections?.length ?? 0;
       g.count += 1;
       g.procs.push(p);
     }
@@ -172,10 +199,16 @@
       if (!h) {
         h = [];
         historyByApp.set(g.key, h);
+        if (historyByApp.size > HISTORY_MAX_APPS) {
+          const oldest = historyByApp.keys().next().value;
+          if (oldest !== undefined) historyByApp.delete(oldest);
+        }
       }
       h.push(g.cpu);
       if (h.length > HISTORY_POINTS) h.shift();
-      g.history = h;
+      // Fresh array: the sparkline's update effect compares references, and
+      // mutating the same array in place would never trigger it.
+      g.history = [...h];
     }
     arr.sort((a, b) => b.cpu - a.cpu);
     return arr;
@@ -332,7 +365,7 @@
                 </td>
                 <td class="num">{p.cpuUsage.toFixed(1)}%</td>
                 <td class="num">{fmtBytes(p.memoryBytes)}</td>
-                <td class="num faint">{p.connections.length || ""}</td>
+                <td class="num faint">{p.connections?.length || ""}</td>
                 <td>
                   <select
                     style="padding: 2px 6px; font-size: 11.5px"
@@ -366,7 +399,7 @@
                         {p.path}
                       </div>
                     {/if}
-                    {#if p.connections.length === 0}
+                    {#if (p.connections?.length ?? 0) === 0}
                       <div class="faint" style="font-size: 12.5px">No network connections.</div>
                     {:else}
                       <table style="font-size: 12px">
@@ -379,7 +412,7 @@
                           </tr>
                         </thead>
                         <tbody>
-                          {#each p.connections as c, i (i)}
+                          {#each p.connections ?? [] as c, i (i)}
                             <tr>
                               <td style="text-transform: uppercase">{c.proto}</td>
                               <td>{c.local}</td>
@@ -460,7 +493,7 @@
               {#if p.netBps >= 1}
                 <span style="color: var(--amber)">{fmtBps(p.netBps)}</span>
               {/if}
-              <span class="faint">{p.connections.length || ""}</span>
+              <span class="faint">{p.connections?.length || ""}</span>
             </td>
             <td>
               <select
@@ -515,7 +548,7 @@
                     {p.path}
                   </div>
                 {/if}
-                {#if p.connections.length === 0}
+                {#if (p.connections?.length ?? 0) === 0}
                   <div class="faint" style="font-size: 12.5px">No network connections.</div>
                 {:else}
                   <table style="font-size: 12px">
@@ -528,7 +561,7 @@
                       </tr>
                     </thead>
                     <tbody>
-                      {#each p.connections as c, i (i)}
+                      {#each p.connections ?? [] as c, i (i)}
                         <tr>
                           <td style="text-transform: uppercase">{c.proto}</td>
                           <td>{c.local}</td>

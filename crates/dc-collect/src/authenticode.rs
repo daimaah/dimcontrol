@@ -384,13 +384,28 @@ fn catalog_verify(path: &Path) -> Option<&'static str> {
             hex16.push(0);
 
             // Enumerate every catalog covering this hash; the first fully
-            // trusted one decides.
+            // trusted one decides. Bounded: under antivirus hooks the
+            // enumeration can repeat handles forever instead of returning 0
+            // (observed with ESET) — a repeated handle, an iteration cap, or
+            // a deadline ends it as "unknown" rather than burning a core.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            const MAX_CATALOGS: usize = 32;
+            let mut seen_handles: std::collections::HashSet<isize> =
+                std::collections::HashSet::new();
             let mut h_prev: isize = 0;
             let mut saw_catalog = false;
             let mut outcome: Option<&'static str> = None;
             loop {
+                if seen_handles.len() >= MAX_CATALOGS || std::time::Instant::now() > deadline {
+                    break;
+                }
                 let h_cat = CryptCATAdminEnumCatalogFromHash(h_admin, hash, 0, Some(&mut h_prev));
                 if h_cat == 0 {
+                    break;
+                }
+                if !seen_handles.insert(h_cat) {
+                    // Repeated handle: the enumeration will never terminate.
+                    saw_catalog = true;
                     break;
                 }
                 saw_catalog = true;

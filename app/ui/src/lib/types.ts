@@ -36,7 +36,8 @@ export interface ProcessInfo {
   diskWriteBps: number;
   /** Estimated network bytes/sec (IO-counter deltas; 0 until second tick). */
   netBps: number;
-  connections: NetConnection[];
+  /** Omitted on the wire when the process owns no sockets. */
+  connections?: NetConnection[];
   priorityClass: PriorityClass | null;
   /** Authenticode status of the executable: valid / unsigned / untrusted. */
   signature: string | null;

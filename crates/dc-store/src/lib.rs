@@ -95,6 +95,7 @@ impl Store {
         let conn = conn?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "busy_timeout", 2000)?;
         conn.execute_batch(SCHEMA)?;
         // Migration for databases created before the app_path column existed.
         // Errors are ignored: a duplicate-column error simply means it is done.
@@ -103,18 +104,22 @@ impl Store {
     }
 
     /// Insert a flush of minute aggregates. Rows are keyed by (minute, metric)
-    /// so re-flushing the same minute is idempotent.
+    /// so re-flushing the same minute is idempotent. The whole flush commits
+    /// as ONE transaction — one WAL commit per minute instead of one per row.
     pub fn insert_minutes(&self, rows: &[MinuteRow]) -> rusqlite::Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut stmt = self.conn.prepare_cached(
-            "INSERT OR REPLACE INTO samples (ts, metric, min, avg, max) VALUES (?1, ?2, ?3, ?4, ?5)",
-        )?;
-        for r in rows {
-            stmt.execute(params![r.ts_minute, r.metric, r.min, r.avg, r.max])?;
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO samples (ts, metric, min, avg, max) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for r in rows {
+                stmt.execute(params![r.ts_minute, r.metric, r.min, r.avg, r.max])?;
+            }
         }
-        Ok(())
+        tx.commit()
     }
 
     /// Query a metric series between two epoch-ms bounds, bucketed to

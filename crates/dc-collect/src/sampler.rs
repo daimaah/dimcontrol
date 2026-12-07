@@ -1,6 +1,10 @@
-//! The sampler loop: drives all collectors once per interval, produces
-//! `Tick`s for the UI, minute aggregates for the history store, and feeds
-//! the alert engine.
+//! The sampler loop: drives all collectors, produces `Tick`s for the UI,
+//! minute aggregates for the history store, and feeds the alert engine.
+//!
+//! Ticks alternate light/heavy: light ticks sample system-wide counters every
+//! interval; heavy ticks additionally rebuild the process table (and run the
+//! process-dependent alert rules). The default interval is 1 s, so heavy work
+//! runs at ~2 s — the same cadence the UI consumes processes at.
 
 use dc_alerts::AlertEngine;
 use dc_core::{gpu_key, temp_key, AlertEvent, IoInfo, MinuteRow, Settings, Snapshot, Tick};
@@ -11,6 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 
 use crate::{battery, gpu, netstat, pdh, system, temps};
+
+/// Heavy work runs every Nth tick.
+const HEAVY_EVERY_TICKS: u64 = 2;
 
 pub struct Sampler {
     settings: Arc<RwLock<Settings>>,
@@ -103,10 +110,17 @@ impl Sampler {
         let mut aggs: HashMap<String, MinuteAgg> = HashMap::new();
         let mut current_minute = 0i64;
         let mut generation = 0u64;
+        let mut tick_no: u64 = 0;
         let mut last_tick_at = Instant::now();
-        let mut last_tick: Option<Tick> = None;
-        // None until the first decision so the initial tick emits cleanly.
-        let mut was_paused: Option<bool> = None;
+        // `None` until the first pause transition so each edge emits exactly
+        // once; the watch channel keeps the last value for new subscribers.
+        let mut pause_pending: Option<bool> = None;
+        let mut was_paused = false;
+        // The last heavy tick's process table, re-shared (Arc clone) on light
+        // ticks without rebuilding it.
+        let mut last_procs = Arc::new(Vec::new());
+        // The last published tick, kept for the single paused re-emission.
+        let mut last_published: Option<Arc<Tick>> = None;
 
         loop {
             let interval_ms = self
@@ -117,25 +131,38 @@ impl Sampler {
             tokio::time::sleep(Duration::from_millis(interval_ms)).await;
 
             let paused = self.paused.load(Ordering::Relaxed);
-            if was_paused != Some(paused) {
-                was_paused = Some(paused);
-                // Reset the rate baseline so the resume sample is not a spike.
-                last_tick_at = Instant::now();
+            if paused != was_paused {
+                was_paused = paused;
+                if paused {
+                    pause_pending = Some(true);
+                } else {
+                    // Resuming: reset the rate baseline so the resume sample
+                    // is not a spike; the next normal tick emits unpaused.
+                    pause_pending = None;
+                    last_tick_at = Instant::now();
+                }
             }
             if paused {
-                if let Some(t) = last_tick.as_ref().filter(|t| !t.paused) {
-                    let mut t = t.clone();
-                    t.paused = true;
-                    let _ = self.tick_tx.send(Arc::new(t));
+                // Emit the paused state once per transition; no sampling.
+                if let (Some(true), Some(t)) = (pause_pending, last_published.as_ref()) {
+                    pause_pending = None;
+                    let mut paused_tick = (**t).clone();
+                    paused_tick.paused = true;
+                    let paused_tick = Arc::new(paused_tick);
+                    last_published = Some(paused_tick.clone());
+                    let _ = self.tick_tx.send(paused_tick);
                 }
                 continue;
             }
 
-            let elapsed = last_tick_at.elapsed();
-            last_tick_at = Instant::now();
+            let heavy = tick_no.is_multiple_of(HEAVY_EVERY_TICKS);
+            tick_no += 1;
             let now_ms = now_ms_i64();
 
-            let (cpu, mut memory, disks, net, mut procs) = sys.refresh(elapsed);
+            // Light refresh: system-wide counters (every tick).
+            let (cpu, mut memory, disks, net) = sys.refresh_system(last_tick_at.elapsed());
+            let secs = last_tick_at.elapsed().as_secs_f64().max(0.001);
+            last_tick_at = Instant::now();
 
             let mut io = IoInfo::default();
             let mut pdh_gpu = None;
@@ -167,12 +194,23 @@ impl Sampler {
                 temps: temp_list,
             };
 
-            let conn_map = netstat::connections_by_pid();
-            for p in &mut procs {
-                if let Some(cs) = conn_map.get(&p.pid) {
-                    p.connections = cs.clone();
+            // Heavy refresh: full process table + connections + alerts (2 s).
+            let procs = if heavy {
+                let mut procs = sys.refresh_processes(secs);
+                let conn_map = netstat::connections_by_pid();
+                for p in &mut procs {
+                    if let Some(cs) = conn_map.get(&p.pid) {
+                        p.connections = cs.clone();
+                    }
                 }
-            }
+                let procs = Arc::new(procs);
+                for ev in engine.check(&snapshot, &procs, now_ms) {
+                    let _ = self.alert_tx.send(ev).await;
+                }
+                procs
+            } else {
+                last_procs.clone()
+            };
 
             // Minute aggregation → history store.
             let minute = now_ms / 60_000 * 60_000;
@@ -229,19 +267,16 @@ impl Sampler {
                 push(&mut aggs, "battery.percent", pct as f64);
             }
 
-            for ev in engine.check(&snapshot, &procs, now_ms) {
-                let _ = self.alert_tx.send(ev).await;
-            }
-
             generation += 1;
-            let tick = Tick {
+            let tick = Arc::new(Tick {
                 snapshot,
                 processes: procs,
                 generation,
                 paused: false,
-            };
-            last_tick = Some(tick.clone());
-            let _ = self.tick_tx.send(Arc::new(tick));
+            });
+            last_published = Some(tick.clone());
+            last_procs = tick.processes.clone();
+            let _ = self.tick_tx.send(tick);
         }
     }
 }

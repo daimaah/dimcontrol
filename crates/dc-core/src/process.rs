@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 use crate::snapshot::Snapshot;
 
@@ -19,6 +20,14 @@ pub struct NetConnection {
     pub state: Option<String>,
 }
 
+/// Cheap share handle for connection lists: collectors build the vec once per
+/// cadence window and every process row that owns it clones only the `Arc`.
+pub type ConnectionList = Arc<Vec<NetConnection>>;
+
+fn connections_is_empty(c: &ConnectionList) -> bool {
+    c.is_empty()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessInfo {
@@ -33,7 +42,9 @@ pub struct ProcessInfo {
     /// Estimated network bytes/sec (combined directions) from IO-counter
     /// deltas — see `dc_collect::process_net`. 0 until the second tick.
     pub net_bps: f64,
-    pub connections: Vec<NetConnection>,
+    /// Omitted on the wire when empty (most processes own no sockets).
+    #[serde(skip_serializing_if = "connections_is_empty")]
+    pub connections: ConnectionList,
     /// Windows priority class, if readable.
     pub priority_class: Option<PriorityClass>,
     /// Authenticode status of the executable: `valid`, `unsigned` or
@@ -89,11 +100,14 @@ pub struct PriorityRule {
 }
 
 /// One full sampler tick: system metrics plus the process table.
+///
+/// `processes` is an `Arc` so the sampler can re-share the same table on
+/// light ticks without cloning ~1000 rows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tick {
     pub snapshot: Snapshot,
-    pub processes: Vec<ProcessInfo>,
+    pub processes: Arc<Vec<ProcessInfo>>,
     /// Monotonic counter; generation 0 means "nothing sampled yet".
     pub generation: u64,
     pub paused: bool,

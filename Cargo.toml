@@ -23,7 +23,7 @@ dc-store = { path = "crates/dc-store" }
 dc-alerts = { path = "crates/dc-alerts" }
 dc-firewall = { path = "crates/dc-firewall" }
 
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"

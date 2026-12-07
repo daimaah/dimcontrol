@@ -1,11 +1,12 @@
 //! Per-process TCP/UDP connection tables via `GetExtendedTcpTable` /
 //! `GetExtendedUdpTable` (owner-module tables, IPv4 and IPv6).
 
-use dc_core::{NetConnection, Proto};
+use dc_core::{ConnectionList, NetConnection, Proto};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[cfg(windows)]
-pub fn connections_by_pid() -> HashMap<u32, Vec<NetConnection>> {
+pub fn connections_by_pid() -> HashMap<u32, ConnectionList> {
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6TABLE_OWNER_MODULE,
         MIB_TCPTABLE_OWNER_MODULE, MIB_UDP6TABLE_OWNER_MODULE, MIB_UDPTABLE_OWNER_MODULE,
@@ -131,11 +132,13 @@ pub fn connections_by_pid() -> HashMap<u32, Vec<NetConnection>> {
             }
         }
     }
-    map
+    map.into_iter()
+        .map(|(pid, conns)| (pid, Arc::new(conns)))
+        .collect()
 }
 
 #[cfg(not(windows))]
-pub fn connections_by_pid() -> HashMap<u32, Vec<NetConnection>> {
+pub fn connections_by_pid() -> HashMap<u32, ConnectionList> {
     HashMap::new()
 }
 

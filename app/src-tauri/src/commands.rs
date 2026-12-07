@@ -41,7 +41,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
 
 #[tauri::command]
 pub fn processes(state: State<AppState>) -> Vec<ProcessInfo> {
-    state.tick_rx.borrow().processes.clone()
+    state.tick_rx.borrow().processes.to_vec()
 }
 
 #[tauri::command]

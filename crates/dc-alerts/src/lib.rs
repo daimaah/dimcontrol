@@ -160,7 +160,7 @@ impl AlertEngine {
         let mut batch = HashSet::new();
         for p in procs {
             let ident = p.path.as_deref().unwrap_or(&p.name).to_ascii_lowercase();
-            for c in &p.connections {
+            for c in p.connections.iter() {
                 if let Some(remote) = &c.remote {
                     if let Some((host, _port)) = remote.rsplit_once(':') {
                         if is_local_host(host) {
@@ -452,12 +452,12 @@ mod tests {
             pid: 42,
             name: "app.exe".into(),
             path: Some(path.into()),
-            connections: vec![NetConnection {
+            connections: std::sync::Arc::new(vec![NetConnection {
                 proto: Proto::Tcp,
                 local: "10.0.0.2:5000".into(),
                 remote: Some(format!("{host}:443")),
                 state: Some("ESTABLISHED".into()),
-            }],
+            }]),
             ..Default::default()
         }
     }
