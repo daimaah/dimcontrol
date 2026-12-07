@@ -25,7 +25,7 @@ pub use snapshot::{
     BatteryInfo, CpuInfo, DiskInfo, GpuInfo, IoInfo, MemoryInfo, NetInfo, Snapshot, TempSample,
 };
 pub use startup::WhitelistEntry;
-pub use traffic::{PidTraffic, TrafficSnapshot};
+pub use traffic::{PidTraffic, TrafficDebug, TrafficSnapshot};
 
 #[cfg(test)]
 mod tests {

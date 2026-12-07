@@ -83,23 +83,17 @@ pub fn traffic_start() -> Result<TrafficStatus, String> {
     // Clean stale stop/snapshot files from a previous session.
     let _ = std::fs::remove_file(stop_path());
     let _ = std::fs::remove_file(snapshot_path());
-    crate::firewall::run_elevated_detached(
-        &helper,
-        &format!(
-            "--traffic-session \"{}\" \"{}\"",
-            snapshot_path().display(),
-            stop_path().display()
-        ),
-    )?;
-    // Give the elevated helper a moment to write its initial snapshot.
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    let snapshot = read_snapshot();
-    if !session_alive(snapshot.as_ref()) {
-        return Err(
-            "The traffic session did not start — it may have been declined or blocked".into(),
-        );
+    crate::firewall::run_elevated_detached(&helper, "--traffic-session")?;
+    // The UAC prompt waits on the user, so poll for the helper's initial
+    // snapshot for up to 60 s instead of assuming a fast approval.
+    for _ in 0..120 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let snapshot = read_snapshot();
+        if session_alive(snapshot.as_ref()) {
+            return Ok(traffic_status());
+        }
     }
-    Ok(traffic_status())
+    Err("The traffic session did not start — it may have been declined or blocked".into())
 }
 
 /// Signals the helper to stop (writes the stop file it polls).

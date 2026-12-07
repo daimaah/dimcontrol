@@ -12,6 +12,10 @@ dc-firewall = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ferrisetw = "1.2"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Etw",
+] }
 
 # Windows console app: it is launched hidden by the main app, communicates via
 # exit codes and a result file, never via a visible console.
