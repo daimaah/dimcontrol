@@ -209,14 +209,22 @@ pub fn run_traffic_session(snapshot_path: PathBuf, stop_path: PathBuf) -> i32 {
     0
 }
 
-/// Same APPDATA confinement rule as `--apply`: both paths must resolve inside
-/// the DimControl data directory before any I/O happens.
+/// Same APPDATA confinement rule as `--apply`: the parent directory must
+/// resolve inside the DimControl data directory and the file name must be a
+/// plain name. The files themselves are helper *outputs* and may not exist
+/// yet, so the file path is never canonicalized (canonicalize requires
+/// existence and would reject a first launch).
 fn validate_confined(p: &Path) -> Option<PathBuf> {
-    let canonical = p.canonicalize().ok()?;
+    let name = p.file_name()?;
+    if name.is_empty() || name == ".." {
+        return None;
+    }
+    let parent = p.parent()?;
+    let canonical_parent = parent.canonicalize().ok()?;
     let data_dir = known_appdata()?;
     let data_canonical = data_dir.canonicalize().ok()?;
-    if canonical.starts_with(&data_canonical) {
-        Some(p.to_path_buf())
+    if canonical_parent.starts_with(&data_canonical) {
+        Some(canonical_parent.join(name))
     } else {
         None
     }
@@ -234,19 +242,18 @@ mod tests {
 
     #[test]
     fn validates_confined_paths() {
-        // Existing paths only (canonicalize requires existence) — the data
-        // dir itself exists on this machine iff the app has run; create a
-        // temp file inside whatever APPDATA dir exists, else skip.
+        // Outputs that don't exist yet MUST validate (first launch); paths
+        // outside the data dir, unresolvable parents, and traversal must not.
         let Ok(appdata) = std::env::var("APPDATA") else {
             return;
         };
         let dir = PathBuf::from(appdata).join("app.dimcontrol.desktop");
         std::fs::create_dir_all(&dir).ok();
-        let inside = dir.join("traffic.json");
-        std::fs::write(&inside, b"{}").ok();
+        let inside = dir.join("traffic-snapshot.json");
         assert!(validate_confined(&inside).is_some());
         assert!(validate_confined(&PathBuf::from("C:\\Windows\\evil.json")).is_none());
-        assert!(validate_confined(&PathBuf::from("C:\\nonexistent-xyz.json")).is_none());
+        assert!(validate_confined(&PathBuf::from("C:\\nonexistent-xyz\\a.json")).is_none());
+        assert!(validate_confined(&dir.join("..\\..\\evil.json")).is_none());
     }
 
     #[test]
