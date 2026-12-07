@@ -5,7 +5,6 @@
 // back to the IO-counter estimate per app otherwise.
 
 import { cmd } from "./bridge";
-import { fmtBps } from "./format";
 import type { UsageApp, UsageResponse } from "./types";
 
 export const traffic = $state({
@@ -48,8 +47,4 @@ export function startTrafficPolling(): void {
   if (timer !== null) return;
   void poll();
   timer = setInterval(() => void poll(), 2000);
-}
-
-export function fmtRates(down: number, up: number): string {
-  return `↓${fmtBps(down)} ↑${fmtBps(up)}`;
 }

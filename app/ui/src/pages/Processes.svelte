@@ -4,7 +4,7 @@
   import { ui } from "../lib/stores.svelte";
   import { fmtBytes, fmtBps, fmtDateTime } from "../lib/format";
   import Sparkline from "../components/Sparkline.svelte";
-  import { traffic, fmtRates } from "../lib/traffic.svelte";
+  import { traffic } from "../lib/traffic.svelte";
   import {
     PRIORITY_CLASSES,
     type PriorityClass,
@@ -329,10 +329,13 @@
               {#if traffic.active && g.path && traffic.rates.get(g.path.toLowerCase())}
                 {@const r = traffic.rates.get(g.path.toLowerCase())!}
                 {#if r.down + r.up >= 1}
-                  <span style="color: var(--amber); white-space: nowrap">{fmtRates(r.down, r.up)}</span>
+                  <div style="white-space: nowrap">↓ {fmtBps(r.down)}</div>
+                  <div style="white-space: nowrap; color: var(--amber)">↑ {fmtBps(r.up)}</div>
                 {/if}
               {:else if g.net >= 1}
-                <span style="color: var(--amber)" title="IO-counter estimate (combined directions)">{fmtBps(g.net)}</span>
+                <div title="IO-counter estimate (combined directions){traffic.active ? ' — exact rates unavailable for this app' : ''}">
+                  {#if traffic.active}<span class="faint">~</span>{/if}<span style="color: var(--amber)">{fmtBps(g.net)}</span>
+                </div>
               {/if}
               <span class="faint">{g.conns || ""}</span>
             </td>
@@ -499,10 +502,13 @@
               {#if traffic.active && p.path && traffic.rates.get(p.path.toLowerCase())}
                 {@const r = traffic.rates.get(p.path.toLowerCase())!}
                 {#if r.down + r.up >= 1}
-                  <span style="color: var(--amber); white-space: nowrap">{fmtRates(r.down, r.up)}</span>
+                  <div style="white-space: nowrap">↓ {fmtBps(r.down)}</div>
+                  <div style="white-space: nowrap; color: var(--amber)">↑ {fmtBps(r.up)}</div>
                 {/if}
               {:else if p.netBps >= 1}
-                <span style="color: var(--amber)" title="IO-counter estimate (combined directions)">{fmtBps(p.netBps)}</span>
+                <div title="IO-counter estimate (combined directions){traffic.active ? ' — exact rates unavailable for this app' : ''}">
+                  {#if traffic.active}<span class="faint">~</span>{/if}<span style="color: var(--amber)">{fmtBps(p.netBps)}</span>
+                </div>
               {/if}
               <span class="faint">{p.connections?.length || ""}</span>
             </td>

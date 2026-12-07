@@ -154,6 +154,12 @@ pub fn traffic_usage(state: State<AppState>) -> UsageResponse {
             pid_map.entry(p.pid).or_insert((&p.name, path));
         }
     }
+    // Kernel-network events for offloaded/received traffic are frequently
+    // attributed to pid 4 (System) rather than the owning process — surfacing
+    // that as its own row keeps the totals honest.
+    let system_name = String::from("System (kernel)");
+    let system_path = String::from("[kernel]");
+    pid_map.entry(4).or_insert((&system_name, &system_path));
 
     let mut apps: BTreeMap<String, UsageApp> = BTreeMap::new();
     for (pid_str, t) in &snapshot.processes {

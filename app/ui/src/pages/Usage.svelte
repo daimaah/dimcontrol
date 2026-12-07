@@ -60,7 +60,10 @@
 <h1 class="page-title">Usage</h1>
 <p class="page-sub">
   Exact per-application upload/download accounting (app × host), measured by
-  an elevated ETW session on the kernel network provider.
+  an elevated ETW session on the kernel network provider. Note: NIC receive
+  offloading (RSC) makes Windows attribute part of received traffic to
+  "System (kernel)" instead of the owning app — per-app upload attribution
+  is exact, receive totals include that kernel bucket.
 </p>
 
 <div class="card" style="margin-bottom: 14px">
