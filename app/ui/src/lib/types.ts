@@ -135,7 +135,8 @@ export type AlertKind =
   | "hosts-file-change"
   | "temperature"
   | "resource"
-  | "first-run";
+  | "first-run"
+  | "new-device";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -187,6 +188,14 @@ export interface Settings {
   closeToTray: boolean;
   launchOnStartup: boolean;
   alerts: AlertSettings;
+  lan: LanSettings;
+}
+
+export interface LanSettings {
+  /** Periodic ARP scans of the local subnet. */
+  enabled: boolean;
+  scanIntervalMin: number;
+  alertNewDevices: boolean;
 }
 
 export interface WhitelistEntry {
@@ -256,4 +265,44 @@ export interface MapTrafficResponse {
   geoReady: boolean;
   countries: MapCountry[];
   unresolved: number;
+}
+
+export interface LanDevice {
+  mac: string;
+  ips: string[];
+  hostname: string | null;
+  vendor: string | null;
+  firstSeenMs: number;
+  lastSeenMs: number;
+  isLocal: boolean;
+  isGateway: boolean;
+}
+
+export interface LanScanMeta {
+  atMs: number;
+  durationMs: number;
+  subnet: string | null;
+  swept: number;
+  deviceCount: number;
+  error: string | null;
+}
+
+export interface ThingsStatus {
+  enabled: boolean;
+  intervalMin: number;
+  scanning: boolean;
+  lastScan: LanScanMeta | null;
+}
+
+export interface ThingsList {
+  devices: LanDevice[];
+  scanning: boolean;
+  lastScan: LanScanMeta | null;
+  vendorDb: boolean;
+}
+
+export interface OuiStatus {
+  downloaded: boolean;
+  sizeBytes: number | null;
+  entries: number | null;
 }

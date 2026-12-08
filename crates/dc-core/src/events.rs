@@ -10,6 +10,8 @@ pub enum AlertKind {
     Resource,
     /// An executable ran that was never seen before on this machine.
     FirstRun,
+    /// A MAC address never seen before appeared on the LAN.
+    NewDevice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

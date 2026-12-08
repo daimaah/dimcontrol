@@ -1,10 +1,10 @@
 //! SQLite storage for DimControl: minute-aggregated metric history and alert events.
 
 use dc_core::{
-    AlertEvent, AlertKind, FirewallRule, MinuteRow, Point, PriorityClass, PriorityRule, Severity,
-    WhitelistEntry,
+    AlertEvent, AlertKind, FirewallRule, LanDevice, MinuteRow, Point, PriorityClass, PriorityRule,
+    Severity, WhitelistEntry,
 };
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
 const SCHEMA: &str = "
@@ -43,6 +43,16 @@ CREATE TABLE IF NOT EXISTS startup_whitelist (
 CREATE TABLE IF NOT EXISTS seen_apps (
     app_path      TEXT PRIMARY KEY,
     first_seen_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lan_devices (
+    mac           TEXT PRIMARY KEY,
+    ips           TEXT NOT NULL,
+    hostname      TEXT,
+    vendor        TEXT,
+    first_seen_ms INTEGER NOT NULL,
+    last_seen_ms  INTEGER NOT NULL,
+    is_local      INTEGER NOT NULL DEFAULT 0,
+    is_gateway    INTEGER NOT NULL DEFAULT 0
 );
 ";
 
@@ -340,6 +350,89 @@ impl Store {
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect()
     }
+
+    /// Upsert a LAN device from a scan. Returns true when this is the first
+    /// time the MAC has been seen (the caller alerts on that). Updates keep
+    /// the original first_seen and only overwrite vendor when fresh data has
+    /// one.
+    pub fn lan_upsert(&self, d: &LanDevice) -> rusqlite::Result<bool> {
+        // get as Option<String>: hostname is usually NULL and a String get
+        // would error, conflating "exists" with "missing". `.optional()`
+        // turns QueryReturnedNoRows into None (the genuinely-new case) while
+        // real errors propagate.
+        let existing: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT hostname FROM lan_devices WHERE mac = ?1",
+                params![d.mac],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        let is_new = existing.is_none();
+        if is_new {
+            self.conn.execute(
+                "INSERT INTO lan_devices (mac, ips, hostname, vendor, first_seen_ms, last_seen_ms, is_local, is_gateway)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    d.mac,
+                    serde_json::to_string(&d.ips).unwrap_or_else(|_| "[]".into()),
+                    d.hostname,
+                    d.vendor,
+                    d.first_seen_ms,
+                    d.last_seen_ms,
+                    d.is_local as i64,
+                    d.is_gateway as i64,
+                ],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE lan_devices SET ips = ?2, hostname = COALESCE(?3, hostname),
+                        vendor = COALESCE(?4, vendor), last_seen_ms = ?5,
+                        is_local = ?6, is_gateway = ?7
+                 WHERE mac = ?1",
+                params![
+                    d.mac,
+                    serde_json::to_string(&d.ips).unwrap_or_else(|_| "[]".into()),
+                    d.hostname,
+                    d.vendor,
+                    d.last_seen_ms,
+                    d.is_local as i64,
+                    d.is_gateway as i64,
+                ],
+            )?;
+        }
+        Ok(is_new)
+    }
+
+    /// All known LAN devices, most recently seen first.
+    pub fn lan_all(&self) -> rusqlite::Result<Vec<LanDevice>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT mac, ips, hostname, vendor, first_seen_ms, last_seen_ms, is_local, is_gateway
+             FROM lan_devices ORDER BY last_seen_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let ips: String = row.get(1)?;
+            Ok(LanDevice {
+                mac: row.get(0)?,
+                ips: serde_json::from_str(&ips).unwrap_or_default(),
+                hostname: row.get(2)?,
+                vendor: row.get(3)?,
+                first_seen_ms: row.get(4)?,
+                last_seen_ms: row.get(5)?,
+                is_local: row.get::<_, i64>(6)? != 0,
+                is_gateway: row.get::<_, i64>(7)? != 0,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// MAC addresses the store already knows (lowercased keys not needed here
+    /// — MACs are stored lowercase by the scanner).
+    pub fn lan_macs(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT mac FROM lan_devices")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
 }
 
 #[cfg(test)]
@@ -460,6 +553,67 @@ mod tests {
         let rules = s.priority_rules().unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].priority, PriorityClass::Idle);
+    }
+
+    #[test]
+    fn lan_devices_upsert_and_list() {
+        let s = store();
+        let dev = LanDevice {
+            mac: "aa:bb:cc:dd:ee:ff".into(),
+            ips: vec!["192.168.1.50".into()],
+            hostname: Some("desk".into()),
+            vendor: None,
+            first_seen_ms: 100,
+            last_seen_ms: 100,
+            is_local: false,
+            is_gateway: false,
+        };
+        assert!(s.lan_upsert(&dev).unwrap(), "first insert is new");
+        assert!(!s.lan_upsert(&dev).unwrap(), "repeat insert is not new");
+
+        // A later scan with no hostname must not erase the stored one.
+        let mut rescan = dev.clone();
+        rescan.hostname = None;
+        rescan.vendor = Some("Raspberry Pi Trading".into());
+        rescan.last_seen_ms = 200;
+        assert!(!s.lan_upsert(&rescan).unwrap());
+        let list = s.lan_all().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].hostname.as_deref(), Some("desk"));
+        assert_eq!(list[0].vendor.as_deref(), Some("Raspberry Pi Trading"));
+        assert_eq!(list[0].first_seen_ms, 100, "first seen is preserved");
+        assert_eq!(list[0].last_seen_ms, 200);
+
+        assert_eq!(s.lan_macs().unwrap(), vec!["aa:bb:cc:dd:ee:ff"]);
+    }
+
+    /// The real store is file-backed and WAL — mirror that, since the live
+    /// app showed upserts silently failing on exactly this setup.
+    #[test]
+    fn lan_devices_file_backed_upsert_roundtrip() {
+        let dir = std::env::temp_dir().join("dc-store-test-lan-file");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Store::open(&dir.join("history.db")).unwrap();
+        let dev = LanDevice {
+            mac: "aa:bb:cc:dd:ee:ff".into(),
+            ips: vec!["192.168.1.50".into()],
+            hostname: None,
+            vendor: None,
+            first_seen_ms: 100,
+            last_seen_ms: 100,
+            is_local: false,
+            is_gateway: false,
+        };
+        assert!(s.lan_upsert(&dev).unwrap(), "insert is new");
+        // The rescan has hostname = None like most real devices — this is the
+        // exact shape that used to break the NULL-hostname read.
+        let mut rescan = dev.clone();
+        rescan.last_seen_ms = 500;
+        assert!(!s.lan_upsert(&rescan).unwrap(), "update is not new");
+        let rows = s.lan_all().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].last_seen_ms, 500);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

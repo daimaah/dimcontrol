@@ -74,8 +74,13 @@ DimControl Connect); its distinctive extras are network *accounting* and LAN
 - [x] **Usage table** — GlassWire's app × host data-usage matrix, backed by
       the same ETW session (session-lifetime totals; persistent usage history
       is a future extension).
-- [ ] **Things** — LAN device inventory: periodic ARP sweep + reverse DNS +
-      MAC-vendor (OUI) lookup, "new device joined" alerts, offline detection.
+- [x] **Things** — LAN device inventory: periodic ARP-table scans (passive
+      reads plus a UDP-triggered sweep of the adapter's /24 — the kernel ARPs
+      for on-link hosts even though nothing listens on the probe port, so no
+      traffic is sent to the hosts and no admin is needed), reverse-DNS
+      hostnames, MAC-vendor names via the IEEE OUI registry (opt-in ~2 MB
+      download) with a small built-in fallback, "new device joined" alerts
+      (first scan adopts silently), and This PC / Router / new badges.
 - [ ] **Bandwidth-hog alerts** — per-app sustained-rate and daily-quota
       thresholds in the alert engine.
 - [ ] **Firewall event feed** — blocked connections surface in the Events

@@ -11,7 +11,7 @@ use tauri::State;
 
 const DOWNLOAD_BASE: &str = "https://download.db-ip.com/free";
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(|d| std::path::PathBuf::from(d).join("app.dimcontrol.desktop"))
         .unwrap_or_default()

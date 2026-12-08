@@ -5,6 +5,7 @@
 mod commands;
 mod firewall;
 mod geo;
+mod lan;
 mod priority;
 mod startup;
 mod state;
@@ -60,11 +61,17 @@ fn main() {
             geo::geo_status,
             geo::geo_download,
             geo::map_traffic,
+            lan::things_status,
+            lan::things_list,
+            lan::things_scan_now,
+            lan::oui_status,
+            lan::oui_download,
         ])
         .setup(|app| {
             let app_state = state::init(app.handle())?;
             app.manage(app_state);
             priority::spawn_pinning(app.handle().clone());
+            lan::spawn_scanner(app.handle().clone());
 
             if let Some(win) = app.get_webview_window("main") {
                 let start_minimized = app

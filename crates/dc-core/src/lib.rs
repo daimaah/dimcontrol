@@ -7,16 +7,18 @@ pub mod config;
 pub mod events;
 pub mod firewall;
 pub mod history;
+pub mod lan;
 pub mod metrics;
 pub mod process;
 pub mod snapshot;
 pub mod startup;
 pub mod traffic;
 
-pub use config::{AlertSettings, Settings};
+pub use config::{AlertSettings, LanSettings, Settings};
 pub use events::{AlertEvent, AlertKind, Severity};
 pub use firewall::{FirewallRule, RuleFile, RULE_FILE_VERSION};
 pub use history::{MinuteRow, Point, SeriesResponse};
+pub use lan::LanDevice;
 pub use metrics::{gpu_key, temp_key, MetricDef, MetricUnit, METRICS};
 pub use process::{
     ConnectionList, NetConnection, PriorityClass, PriorityRule, ProcessInfo, Proto, Tick,

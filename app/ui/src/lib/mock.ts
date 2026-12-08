@@ -5,12 +5,15 @@ import type {
   AlertEvent,
   FirewallStatus,
   MetricDef,
+  OuiStatus,
   PriorityClass,
   PriorityRule,
   ProcessInfo,
   SeriesResponse,
   Settings,
   Snapshot,
+  ThingsList,
+  ThingsStatus,
   WhitelistEntry,
 } from "./types";
 
@@ -31,6 +34,11 @@ const mockSettings: Settings = {
     cpuThresholdPct: 0,
     memoryThresholdPct: 0,
     sustainedSecs: 60,
+  },
+  lan: {
+    enabled: true,
+    scanIntervalMin: 10,
+    alertNewDevices: true,
   },
 };
 
@@ -313,12 +321,74 @@ export function mockCmd(name: string, args?: Record<string, any>): Promise<any> 
       return Promise.resolve();
     case "startup_whitelist_seed":
       return Promise.resolve(7);
+    case "things_list":
+      return Promise.resolve(mockThings);
+    case "things_status":
+      return Promise.resolve({
+        enabled: true,
+        intervalMin: 10,
+        scanning: false,
+        lastScan: mockThings.lastScan,
+      } satisfies ThingsStatus);
+    case "things_scan_now":
+      return Promise.resolve(mockThings);
+    case "oui_status":
+      return Promise.resolve({
+        downloaded: true,
+        sizeBytes: 1_234_567,
+        entries: 35_216,
+      } satisfies OuiStatus);
     case "app_info":
       return Promise.resolve({ version: "0.1.0-mock", paused });
     default:
       return Promise.reject(new Error(`mock: unknown command ${name}`));
   }
 }
+
+const mockThings: ThingsList = {
+  devices: [
+    {
+      mac: "b8:27:eb:12:34:56",
+      ips: ["192.168.1.230"],
+      hostname: "pi-hole",
+      vendor: "Raspberry Pi Foundation",
+      firstSeenMs: Date.now() - 5 * 86_400_000,
+      lastSeenMs: Date.now() - 40_000,
+      isLocal: false,
+      isGateway: true,
+    },
+    {
+      mac: "a4:83:e7:ab:cd:ef",
+      ips: ["192.168.1.64"],
+      hostname: "DESKTOP-B7MXK2",
+      vendor: "Elitegroup",
+      firstSeenMs: Date.now() - 5 * 86_400_000,
+      lastSeenMs: Date.now() - 41_000,
+      isLocal: true,
+      isGateway: false,
+    },
+    {
+      mac: "f0:9f:c2:11:22:33",
+      ips: ["192.168.1.77"],
+      hostname: "android-9fa1c",
+      vendor: "Ubiquiti Networks",
+      firstSeenMs: Date.now() - 2 * 86_400_000,
+      lastSeenMs: Date.now() - 120_000,
+      isLocal: false,
+      isGateway: false,
+    },
+  ],
+  scanning: false,
+  lastScan: {
+    atMs: Date.now() - 41_000,
+    durationMs: 5_200,
+    subnet: "192.168.1.0/24",
+    swept: 254,
+    deviceCount: 3,
+    error: null,
+  },
+  vendorDb: true,
+};
 
 export function mockEvent(name: string, cb: (payload: unknown) => void): () => void {
   const timers: ReturnType<typeof setInterval>[] = [];

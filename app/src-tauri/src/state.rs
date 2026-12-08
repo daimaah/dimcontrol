@@ -22,6 +22,8 @@ pub struct AppState {
     pub tick_rx: watch::Receiver<Arc<Tick>>,
     pub tray_pause: Mutex<Option<CheckMenuItem<Wry>>>,
     pub settings_path: PathBuf,
+    /// LAN inventory ("Things") scan state, owned by the lan module.
+    pub lan: crate::lan::LanState,
 }
 
 pub fn init(app: &AppHandle) -> Result<AppState, String> {
@@ -92,6 +94,7 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
         tick_rx,
         tray_pause: Mutex::new(None),
         settings_path,
+        lan: crate::lan::LanState::new(),
     })
 }
 
@@ -167,7 +170,7 @@ async fn forwarder(
     }
 }
 
-async fn persist_event(store: Arc<Mutex<Store>>, mut ev: AlertEvent) -> AlertEvent {
+pub(crate) async fn persist_event(store: Arc<Mutex<Store>>, mut ev: AlertEvent) -> AlertEvent {
     let ev_ref = ev.clone();
     let id = tauri::async_runtime::spawn_blocking(move || {
         let guard = store.lock().ok()?;
@@ -190,7 +193,7 @@ async fn persist_event(store: Arc<Mutex<Store>>, mut ev: AlertEvent) -> AlertEve
     ev
 }
 
-fn toast(app: &AppHandle, ev: &AlertEvent) {
+pub(crate) fn toast(app: &AppHandle, ev: &AlertEvent) {
     use tauri_plugin_notification::NotificationExt;
     let _ = app
         .notification()

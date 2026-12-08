@@ -10,6 +10,29 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub launch_on_startup: bool,
     pub alerts: AlertSettings,
+    /// LAN device inventory ("Things" page) scanning.
+    pub lan: LanSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LanSettings {
+    /// Periodic ARP-table scans of the local subnet.
+    pub enabled: bool,
+    /// Minutes between automatic scans.
+    pub scan_interval_min: u32,
+    /// Alert when a MAC address never seen before appears.
+    pub alert_new_devices: bool,
+}
+
+impl Default for LanSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            scan_interval_min: 10,
+            alert_new_devices: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +77,7 @@ impl Default for Settings {
             close_to_tray: true,
             launch_on_startup: false,
             alerts: AlertSettings::default(),
+            lan: LanSettings::default(),
         }
     }
 }
@@ -67,6 +91,7 @@ impl Settings {
         self.alerts.cpu_threshold_pct = self.alerts.cpu_threshold_pct.clamp(0.0, 100.0);
         self.alerts.memory_threshold_pct = self.alerts.memory_threshold_pct.clamp(0.0, 100.0);
         self.alerts.sustained_secs = self.alerts.sustained_secs.clamp(10, 3600);
+        self.lan.scan_interval_min = self.lan.scan_interval_min.clamp(1, 1440);
     }
 
     pub fn load(path: &Path) -> Settings {

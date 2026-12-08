@@ -18,6 +18,7 @@
     { value: "startup-change", label: "Startup" },
     { value: "hosts-file-change", label: "Hosts" },
     { value: "first-run", label: "New app" },
+    { value: "new-device", label: "Devices" },
     { value: "temperature", label: "Temperature" },
     { value: "resource", label: "Resource" },
   ];
@@ -87,6 +88,8 @@
         return "Hosts";
       case "first-run":
         return "New app";
+      case "new-device":
+        return "Device";
       case "temperature":
         return "Temperature";
       default:

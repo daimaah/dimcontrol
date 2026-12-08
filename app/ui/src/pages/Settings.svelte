@@ -124,6 +124,42 @@
     </div>
 
     <div class="settings-section">
+      <h3>LAN</h3>
+      <div class="setting-row">
+        <div>
+          <div class="main">LAN device scanning</div>
+          <div class="setting-desc">
+            Periodic ARP sweeps of the local subnet build the Things page
+            device inventory. Passive reads + UDP-triggered ARP only — no
+            traffic is sent to the hosts themselves.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.lan.enabled} />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Scan interval</div>
+          <div class="setting-desc">How often the local subnet is swept.</div>
+        </div>
+        <select bind:value={draft.lan.scanIntervalMin}>
+          {#each [5, 10, 30, 60] as min}
+            <option value={min}>{min} min</option>
+          {/each}
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Alert on new devices</div>
+          <div class="setting-desc">
+            Raise a warning when a MAC address never seen before appears on
+            the network.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.lan.alertNewDevices} />
+      </div>
+    </div>
+
+    <div class="settings-section">
       <h3>Alerts</h3>
       <div class="setting-row">
         <div>

@@ -6,7 +6,9 @@
 pub mod authenticode;
 pub mod battery;
 pub mod gpu;
+pub mod lan;
 pub mod netstat;
+pub mod oui;
 pub mod pdh;
 pub mod process_net;
 pub mod process_priority;
