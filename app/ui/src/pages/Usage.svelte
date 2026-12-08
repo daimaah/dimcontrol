@@ -3,6 +3,7 @@
   import { cmd } from "../lib/bridge";
   import { fmtBytes } from "../lib/format";
   import type { TrafficStatus, UsageResponse } from "../lib/types";
+  import EmptyState from "../components/EmptyState.svelte";
 
   let status = $state<TrafficStatus | null>(null);
   let usage = $state<UsageResponse | null>(null);
@@ -69,7 +70,10 @@
 <div class="card" style="margin-bottom: 14px">
   <div class="flex-row" style="align-items: center; gap: 12px">
     {#if status?.active}
-      <span style="color: var(--green)">● Session active</span>
+      <span class="flex-row" style="gap: 7px; color: var(--green); font-weight: 600">
+        <span class="pulse-dot"></span>
+        Session active
+      </span>
       <span class="muted">
         since {status.sessionStartMs ? new Date(status.sessionStartMs).toLocaleTimeString() : "—"}
         · {status.pidCount ?? 0} processes tracked
@@ -125,15 +129,20 @@
           >
             <td>
               <span style="font-weight: 600">{app.name}</span>
-              <div class="faint" style="font-size: 11px; opacity: 0.7">{app.path}</div>
+              <div
+                class="faint mono path-clip"
+                style="opacity: 0.7; user-select: text"
+                title={app.path}
+              >
+                {app.path}
+              </div>
             </td>
             <td class="num">{fmtBytes(app.recv)}</td>
             <td class="num">{fmtBytes(app.sent)}</td>
             <td class="num faint">{app.hosts.length}</td>
             <td class="num">
               <button
-                class="btn"
-                style="padding: 2px 10px; font-size: 12px"
+                class="btn sm"
                 onclick={(e) => {
                   e.stopPropagation();
                   expand(key);
@@ -160,7 +169,7 @@
                     <tbody>
                       {#each app.hosts.slice(0, 12) as h (h.host)}
                         <tr>
-                          <td style="user-select: text">{h.host}</td>
+                          <td class="mono" style="user-select: text">{h.host}</td>
                           <td class="num">{fmtBytes(h.recv)}</td>
                           <td class="num">{fmtBytes(h.sent)}</td>
                         </tr>
@@ -176,12 +185,17 @@
     </table>
   </div>
 {:else}
-  <div class="card faint" style="text-align: center; padding: 60px">
+  <div class="card">
     {#if status?.active}
-      No traffic recorded yet — apps appear here as they send and receive data.
+      <EmptyState icon="activity" title="No traffic recorded yet">
+        Applications appear here as they send and receive data — usually within
+        seconds of starting the session.
+      </EmptyState>
     {:else}
-      Start the session to see exactly which applications talk to which hosts,
-      and how much they upload and download.
+      <EmptyState icon="activity" title="Session inactive">
+        Start the session to see exactly which applications talk to which
+        hosts, and how much they upload and download.
+      </EmptyState>
     {/if}
   </div>
 {/if}

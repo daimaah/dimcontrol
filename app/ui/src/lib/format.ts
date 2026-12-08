@@ -89,3 +89,7 @@ export function severityColor(sev: string): string {
       return "var(--accent)";
   }
 }
+
+export function severityIcon(sev: string): string {
+  return sev === "critical" || sev === "warning" ? "warn" : "info";
+}

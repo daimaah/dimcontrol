@@ -4,6 +4,7 @@
   import { cmd } from "../lib/bridge";
   import { fmtBytes, fmtBps, resolveColor, withAlpha } from "../lib/format";
   import type { MetricDef, SeriesResponse } from "../lib/types";
+  import EmptyState from "../components/EmptyState.svelte";
 
   let { metrics }: { metrics: MetricDef[] } = $props();
 
@@ -321,7 +322,7 @@
       <option value={m.key}>Overlay: {m.label}</option>
     {/each}
   </select>
-  <div class="flex-row">
+  <div class="seg" role="group" aria-label="Time range">
     {#each ranges as r}
       <button
         class="btn"
@@ -352,9 +353,11 @@
 {/if}
 
 {#if series && series.points.length === 0}
-  <div class="card faint" style="text-align: center; padding: 60px">
-    No history recorded for this range yet. DimControl writes one aggregate row per
-    minute, so check back after a minute of monitoring.
+  <div class="card">
+    <EmptyState icon="clock" title="No history recorded for this range yet">
+      DimControl writes one aggregate row per minute, so check back after a
+      minute of monitoring.
+    </EmptyState>
   </div>
 {:else}
   <div class="card" bind:this={container}></div>

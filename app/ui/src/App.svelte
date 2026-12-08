@@ -10,8 +10,9 @@
   import History from "./pages/History.svelte";
   import Events from "./pages/Events.svelte";
   import Settings from "./pages/Settings.svelte";
-  import { fmtTime, severityColor } from "./lib/format";
+  import { fmtTime, severityColor, severityIcon } from "./lib/format";
   import { startTrafficPolling } from "./lib/traffic.svelte";
+  import Icon from "./components/Icon.svelte";
 
   const nav: { id: Page; label: string; icon: string }[] = [
     {
@@ -94,24 +95,30 @@
       </button>
     {/each}
     <div class="sidebar-footer">
-      {#if ui.paused}
-        <span style="color: var(--amber)">⏸ Monitoring paused</span>
-      {:else}
-        <span>● Monitoring</span>
-      {/if}
+      <span class="status-line">
+        <span class="pulse-dot" class:paused={ui.paused}></span>
+        {#if ui.paused}
+          <span style="color: var(--amber)">Monitoring paused</span>
+        {:else}
+          <span>Monitoring</span>
+        {/if}
+      </span>
       <span>Open source · MIT</span>
     </div>
   </aside>
 
   <main class="content">
     {#if ui.paused}
-      <div class="paused-banner">
-        ⏸ Monitoring is paused — sampling, history and alerts are suspended.
-        <span class="spacer"></span>
-        <button class="btn" onclick={() => cmd("pause_set", { paused: false })}> Resume</button>
+      <div class="banner warn">
+        <Icon name="pause" size={14} />
+        <span style="flex: 1">
+          Monitoring is paused — sampling, history and alerts are suspended.
+        </span>
+        <button class="btn sm" onclick={() => cmd("pause_set", { paused: false })}>Resume</button>
       </div>
     {/if}
 
+    <div class="page">
     {#if ui.page === "overview"}
       <Overview />
     {:else if ui.page === "processes"}
@@ -129,15 +136,24 @@
     {:else}
       <Settings />
     {/if}
+    </div>
   </main>
 </div>
 
-<div class="toast-stack">
+<div class="toast-stack" role="status">
   {#each ui.toasts as toast (toast.id + toast.seenAt)}
-    <div class="toast" style="border-left-color: {severityColor(toast.severity)}">
-      <div class="event-title">{toast.title}</div>
-      <div class="event-msg">{toast.message}</div>
-      <div class="event-meta faint">{fmtTime(toast.timestampMs)}</div>
+    <div class="toast">
+      <span
+        class="toast-icon"
+        style="color: {severityColor(toast.severity)}; background: color-mix(in srgb, {severityColor(toast.severity)} 14%, transparent)"
+      >
+        <Icon name={severityIcon(toast.severity)} size={14} />
+      </span>
+      <div class="toast-body">
+        <div class="event-title">{toast.title}</div>
+        <div class="event-msg">{toast.message}</div>
+        <div class="event-meta faint">{fmtTime(toast.timestampMs)}</div>
+      </div>
     </div>
   {/each}
 </div>

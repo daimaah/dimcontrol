@@ -4,6 +4,8 @@
   import { ui } from "../lib/stores.svelte";
   import { fmtDateTime } from "../lib/format";
   import type { FirewallStatus } from "../lib/types";
+  import Icon from "../components/Icon.svelte";
+  import EmptyState from "../components/EmptyState.svelte";
 
   let status = $state<FirewallStatus | null>(null);
   let busy = $state<string | null>(null);
@@ -76,18 +78,24 @@
 </p>
 
 {#if status && !status.helperFound}
-  <div class="paused-banner" style="border-color: rgba(248,113,113,.4); background: rgba(248,113,113,.1); color: var(--red)">
-    ⚠ dimcontrol-firewall-helper.exe was not found next to the app — rebuild the workspace to enable the firewall.
+  <div class="banner error">
+    <Icon name="warn" size={14} />
+    <span>
+      dimcontrol-firewall-helper.exe was not found next to the app — rebuild the
+      workspace to enable the firewall.
+    </span>
   </div>
 {/if}
 {#if error}
-  <div class="paused-banner" style="border-color: rgba(248,113,113,.4); background: rgba(248,113,113,.1); color: var(--red)">
-    ⚠ {error}
+  <div class="banner error">
+    <Icon name="warn" size={14} />
+    <span style="user-select: text">{error}</span>
   </div>
 {/if}
 {#if notice}
-  <div class="paused-banner" style="border-color: rgba(52,211,153,.4); background: rgba(52,211,153,.1); color: var(--green)">
-    ✓ {notice}
+  <div class="banner ok">
+    <Icon name="check" size={14} />
+    <span>{notice}</span>
   </div>
 {/if}
 
@@ -133,7 +141,10 @@
         {#each candidates as path (path)}
           {@const rule = ruleFor(path)}
           <tr>
-            <td title={path}>{path.split("\\").pop()} <span class="faint">{path}</span></td>
+            <td title={path}>
+              {path.split("\\").pop()}
+              <span class="faint mono path-clip" style="max-width: 34ch">{path}</span>
+            </td>
             <td>
               {#if rule?.blocked}
                 <span style="color: var(--red); font-weight: 600">Blocked</span>
@@ -143,18 +154,12 @@
             </td>
             <td class="num">
               {#if rule?.blocked}
-                <button
-                  class="btn"
-                  style="padding: 3px 10px; font-size: 12px"
-                  disabled={busy !== null}
-                  onclick={() => apply(path, false)}
-                >
+                <button class="btn sm" disabled={busy !== null} onclick={() => apply(path, false)}>
                   Unblock
                 </button>
               {:else}
                 <button
-                  class="btn danger"
-                  style="padding: 3px 10px; font-size: 12px"
+                  class="btn sm danger"
                   disabled={busy !== null}
                   onclick={() => apply(path, true)}
                 >
@@ -201,7 +206,9 @@
       <tbody>
         {#each status.rules as rule (rule.appPath)}
           <tr>
-            <td style="user-select: text">{rule.appPath}</td>
+            <td title={rule.appPath}>
+              <span class="mono path-clip" style="user-select: text">{rule.appPath}</span>
+            </td>
             <td>
               {#if rule.blocked}
                 <span style="color: var(--red); font-weight: 600">Blocked</span>
@@ -212,25 +219,22 @@
             <td class="faint">{fmtDateTime(rule.updatedMs)}</td>
             <td class="num">
               {#if status.activeBlocked.some((p) => p.toLowerCase() === rule.appPath.toLowerCase())}
-                <span style="color: var(--green)">✓ active</span>
+                <span class="sig" style="color: var(--green)">
+                  <Icon name="check" size={11} />
+                  active
+                </span>
               {:else}
                 <span class="faint">—</span>
               {/if}
             </td>
             <td class="num">
               {#if rule.blocked}
-                <button
-                  class="btn"
-                  style="padding: 3px 10px; font-size: 12px"
-                  disabled={busy !== null}
-                  onclick={() => apply(rule.appPath, false)}
-                >
+                <button class="btn sm" disabled={busy !== null} onclick={() => apply(rule.appPath, false)}>
                   Unblock
                 </button>
               {:else}
                 <button
-                  class="btn danger"
-                  style="padding: 3px 10px; font-size: 12px"
+                  class="btn sm danger"
                   disabled={busy !== null}
                   onclick={() => apply(rule.appPath, true)}
                 >
@@ -238,13 +242,12 @@
                 </button>
               {/if}
               <button
-                class="btn danger"
-                style="padding: 3px 10px; font-size: 12px"
+                class="btn sm danger"
                 title="Remove the rule and unblock (if blocked)"
                 disabled={busy !== null}
                 onclick={() => apply(rule.appPath, false).then(() => remove(rule.appPath))}
               >
-                ✕
+                <Icon name="x" size={12} />
               </button>
             </td>
           </tr>
@@ -252,8 +255,9 @@
       </tbody>
     </table>
   {:else}
-    <div class="faint" style="text-align: center; padding: 24px">
-      No rules yet — block an app above.
-    </div>
+    <EmptyState icon="shield" title="No firewall rules yet">
+      Block an app above and DimControl installs persistent WFP filters that
+      survive reboots.
+    </EmptyState>
   {/if}
 </div>

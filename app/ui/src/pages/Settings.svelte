@@ -206,14 +206,12 @@
           <tbody>
             {#each whitelist as entry (entry.appPath)}
               <tr>
-                <td style="user-select: text">{entry.appPath}</td>
+                <td title={entry.appPath}>
+                  <span class="mono path-clip" style="user-select: text">{entry.appPath}</span>
+                </td>
                 <td class="faint">{fmtDateTime(entry.addedMs)}</td>
                 <td class="num">
-                  <button
-                    class="btn"
-                    style="padding: 2px 10px; font-size: 12px"
-                    onclick={() => removeWhitelistEntry(entry.appPath)}
-                  >
+                  <button class="btn sm" onclick={() => removeWhitelistEntry(entry.appPath)}>
                     Remove
                   </button>
                 </td>

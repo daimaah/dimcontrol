@@ -4,6 +4,7 @@
   import { fmtBytes } from "../lib/format";
   import worldMap from "../lib/world-map.json";
   import type { MapCountry, MapTrafficResponse, TrafficStatus } from "../lib/types";
+  import EmptyState from "../components/EmptyState.svelte";
 
   interface CountryShape {
     id: string;
@@ -165,7 +166,7 @@
             <td class="num">{fmtBytes(c.recv)}</td>
             <td class="num">{fmtBytes(c.sent)}</td>
             <td class="num faint">{c.hostCount}</td>
-            <td class="muted" style="font-size: 11.5px; user-select: text">
+            <td class="mono muted" style="user-select: text">
               {c.hosts.slice(0, 4).map((h) => h.ip).join(", ")}
             </td>
           </tr>
@@ -180,14 +181,20 @@
     </div>
   {/if}
 {:else}
-  <div class="card faint" style="text-align: center; padding: 60px">
+  <div class="card">
     {#if status?.active}
-      Collecting destinations — bubbles appear as your applications talk to
-      remote hosts.
+      <EmptyState icon="globe" title="Collecting destinations">
+        Bubbles appear on the map as your applications talk to remote hosts.
+      </EmptyState>
     {:else if geo?.downloaded}
-      Start the traffic session on the Usage page to populate the map.
+      <EmptyState icon="globe" title="No traffic session running">
+        Start the traffic session on the Usage page to populate the map.
+      </EmptyState>
     {:else}
-      Install the geo database and start a traffic session to see the map.
+      <EmptyState icon="globe" title="Map is not set up yet">
+        Install the geo database above and start a traffic session on the Usage
+        page to see where your applications' traffic goes.
+      </EmptyState>
     {/if}
   </div>
 {/if}
@@ -195,12 +202,20 @@
 <style>
   .map-tooltip {
     background: var(--bg-soft, #0f172a);
-    border: 1px solid #2b3a55;
+    border: 1px solid var(--border-strong, #2b3a55);
     border-radius: 8px;
     padding: 8px 12px;
     font-size: 12px;
     pointer-events: none;
     z-index: 50;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    box-shadow: var(--shadow-2, 0 4px 16px rgba(0, 0, 0, 0.4));
+  }
+
+  svg :global(path) {
+    transition: fill var(--t-fast, 120ms) ease;
+  }
+
+  svg :global(path:hover) {
+    fill: #223052;
   }
 </style>

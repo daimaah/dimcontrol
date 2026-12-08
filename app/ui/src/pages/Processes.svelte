@@ -4,6 +4,7 @@
   import { ui } from "../lib/stores.svelte";
   import { fmtBytes, fmtBps, fmtDateTime } from "../lib/format";
   import Sparkline from "../components/Sparkline.svelte";
+  import Icon from "../components/Icon.svelte";
   import { traffic } from "../lib/traffic.svelte";
   import {
     PRIORITY_CLASSES,
@@ -167,10 +168,10 @@
     return any;
   }
 
-  function sigBadge(sig: string | null): { text: string; color: string } | null {
-    if (sig === "valid") return { text: "✓ Signed", color: "var(--green)" };
-    if (sig === "unsigned") return { text: "⚠ Unsigned", color: "var(--amber)" };
-    if (sig === "untrusted") return { text: "✕ Untrusted", color: "var(--red)" };
+  function sigBadge(sig: string | null): { icon: string; text: string; color: string } | null {
+    if (sig === "valid") return { icon: "check", text: "Signed", color: "var(--green)" };
+    if (sig === "unsigned") return { icon: "warn", text: "Unsigned", color: "var(--amber)" };
+    if (sig === "untrusted") return { icon: "x", text: "Untrusted", color: "var(--red)" };
     return null;
   }
 
@@ -305,9 +306,11 @@
               {/if}
               {#if sigBadge(g.signature)}
                 <span
-                  style="color: {sigBadge(g.signature)!.color}; margin-left: 6px; font-size: 11.5px"
+                  class="sig"
+                  style="color: {sigBadge(g.signature)!.color}; margin-left: 6px"
                   title="Authenticode: {g.signature}"
                 >
+                  <Icon name={sigBadge(g.signature)!.icon} size={11} />
                   {sigBadge(g.signature)!.text}
                 </span>
               {/if}
@@ -315,7 +318,13 @@
                 <div class="faint" style="font-size: 11.5px">{g.publisher}</div>
               {/if}
               {#if g.path}
-                <div class="faint" style="font-size: 11px; opacity: 0.7">{g.path}</div>
+                <div
+                  class="faint mono path-clip"
+                  style="opacity: 0.7; user-select: text"
+                  title={g.path}
+                >
+                  {g.path}
+                </div>
               {/if}
             </td>
             <td class="num" style={g.cpu > 20 ? "color: var(--amber)" : ""}>
@@ -345,9 +354,8 @@
             <td class="num">
               {#if g.path}
                 <button
-                  class="btn"
+                  class="btn sm"
                   class:primary={isPinned(g.path)}
-                  style="padding: 3px 10px; font-size: 12px"
                   title={isPinned(g.path)
                     ? "Pinned — click to remove the pinning rule"
                     : "Pin this app's current priority: re-applied on every launch"}
@@ -357,7 +365,8 @@
                     if (first) togglePin(first);
                   }}
                 >
-                  {isPinned(g.path) ? "📌 Pinned" : "📌 Pin"}
+                  <Icon name="pin" size={12} />
+                  {isPinned(g.path) ? "Pinned" : "Pin"}
                 </button>
               {/if}
             </td>
@@ -370,7 +379,7 @@
                 style="cursor: pointer; background: var(--bg-soft)"
               >
                 <td style="padding-left: 28px">
-                  <span class="faint">{p.pid}</span> {p.name}
+                  <span class="faint mono">{p.pid}</span> {p.name}
                 </td>
                 <td class="num">{p.cpuUsage.toFixed(1)}%</td>
                 <td class="num">{fmtBytes(p.memoryBytes)}</td>
@@ -389,8 +398,7 @@
                 </td>
                 <td class="num">
                   <button
-                    class="btn danger"
-                    style="padding: 3px 10px; font-size: 12px"
+                    class="btn sm danger"
                     onclick={(e) => {
                       e.stopPropagation();
                       endTask(p);
@@ -404,7 +412,7 @@
                 <tr>
                   <td colspan="6" style="background: var(--bg-soft)">
                     {#if p.path}
-                      <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px">
+                      <div class="mono muted" style="margin-bottom: 8px; user-select: text">
                         {p.path}
                       </div>
                     {/if}
@@ -452,14 +460,41 @@
     <table>
       <thead>
         <tr>
-          <th onclick={() => setSort("name")}>Name</th>
+          <th
+            aria-sort={sortKey === "name" ? (sortDir === 1 ? "ascending" : "descending") : undefined}
+            onclick={() => setSort("name")}>Name</th
+          >
           <th class="no-sort">Publisher</th>
-          <th class="num" onclick={() => setSort("pid")}>PID</th>
-          <th class="num" onclick={() => setSort("cpuUsage")}>CPU</th>
-          <th class="num" onclick={() => setSort("memoryBytes")}>Memory</th>
-          <th class="num" onclick={() => setSort("diskReadBps")}>Disk R</th>
-          <th class="num" onclick={() => setSort("diskWriteBps")}>Disk W</th>
-          <th class="num" onclick={() => setSort("netBps")}>Net</th>
+          <th
+            class="num"
+            aria-sort={sortKey === "pid" ? (sortDir === 1 ? "ascending" : "descending") : undefined}
+            onclick={() => setSort("pid")}>PID</th
+          >
+          <th
+            class="num"
+            aria-sort={sortKey === "cpuUsage" ? (sortDir === 1 ? "ascending" : "descending") : undefined}
+            onclick={() => setSort("cpuUsage")}>CPU</th
+          >
+          <th
+            class="num"
+            aria-sort={sortKey === "memoryBytes" ? (sortDir === 1 ? "ascending" : "descending") : undefined}
+            onclick={() => setSort("memoryBytes")}>Memory</th
+          >
+          <th
+            class="num"
+            aria-sort={sortKey === "diskReadBps" ? (sortDir === 1 ? "ascending" : "descending") : undefined}
+            onclick={() => setSort("diskReadBps")}>Disk R</th
+          >
+          <th
+            class="num"
+            aria-sort={sortKey === "diskWriteBps" ? (sortDir === 1 ? "ascending" : "descending") : undefined}
+            onclick={() => setSort("diskWriteBps")}>Disk W</th
+          >
+          <th
+            class="num"
+            aria-sort={sortKey === "netBps" ? (sortDir === 1 ? "ascending" : "descending") : undefined}
+            onclick={() => setSort("netBps")}>Net</th
+          >
           <th class="no-sort">Priority</th>
           <th class="no-sort"></th>
           <th class="no-sort"></th>
@@ -478,9 +513,11 @@
                 <span style="font-size: 12px">{p.publisher ?? ""}</span>
                 {#if sigBadge(p.signature)}
                   <span
-                    style="color: {sigBadge(p.signature)!.color}; margin-left: 6px; font-size: 11.5px"
+                    class="sig"
+                    style="color: {sigBadge(p.signature)!.color}; margin-left: 6px"
                     title="Authenticode: {p.signature}"
                   >
+                    <Icon name={sigBadge(p.signature)!.icon} size={11} />
                     {sigBadge(p.signature)!.text}
                   </span>
                 {/if}
@@ -488,7 +525,7 @@
                 <span class="faint">—</span>
               {/if}
             </td>
-            <td class="num faint">{p.pid}</td>
+            <td class="num faint mono">{p.pid}</td>
             <td class="num" style={p.cpuUsage > 20 ? "color: var(--amber)" : ""}>
               {p.cpuUsage.toFixed(1)}%
             </td>
@@ -527,9 +564,8 @@
             <td>
               {#if p.path}
                 <button
-                  class="btn"
+                  class="btn sm"
                   class:primary={isPinned(p.path)}
-                  style="padding: 2px 8px; font-size: 12px"
                   title={isPinned(p.path)
                     ? "Pinned — click to remove the pinning rule"
                     : "Pin this priority class: re-applied on every launch"}
@@ -539,14 +575,14 @@
                     togglePin(p);
                   }}
                 >
-                  {isPinned(p.path) ? "📌 Pinned" : "📌 Pin"}
+                  <Icon name="pin" size={12} />
+                  {isPinned(p.path) ? "Pinned" : "Pin"}
                 </button>
               {/if}
             </td>
             <td class="num">
               <button
-                class="btn danger"
-                style="padding: 3px 10px; font-size: 12px"
+                class="btn sm danger"
                 disabled={ending === p.pid}
                 onclick={(e) => {
                   e.stopPropagation();
@@ -561,7 +597,7 @@
             <tr>
               <td colspan="11" style="background: var(--bg-soft)">
                 {#if p.path}
-                  <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px">
+                  <div class="mono muted" style="margin-bottom: 8px; user-select: text">
                     {p.path}
                   </div>
                 {/if}
@@ -608,9 +644,7 @@
   <div class="flex-row" style="margin-bottom: 10px">
     <strong>Priority pinning rules ({rules.length})</strong>
     <span class="spacer"></span>
-    <button class="btn" style="padding: 4px 12px; font-size: 12px" onclick={loadRules}>
-      Refresh
-    </button>
+    <button class="btn sm" onclick={loadRules}>Refresh</button>
   </div>
   <div class="setting-desc" style="margin-bottom: 10px">
     Pinned priorities are re-applied automatically every couple of seconds —
@@ -629,17 +663,13 @@
       <tbody>
         {#each rules as rule (rule.appPath)}
           <tr>
-            <td style="user-select: text">{rule.appPath}</td>
+            <td title={rule.appPath}>
+              <span class="mono path-clip" style="user-select: text">{rule.appPath}</span>
+            </td>
             <td>{PRIORITY_CLASSES.find((c) => c.value === rule.priority)?.label ?? rule.priority}</td>
             <td class="faint">{fmtDateTime(rule.updatedMs)}</td>
             <td class="num">
-              <button
-                class="btn"
-                style="padding: 2px 10px; font-size: 12px"
-                onclick={() => removeRule(rule.appPath)}
-              >
-                Remove
-              </button>
+              <button class="btn sm" onclick={() => removeRule(rule.appPath)}>Remove</button>
             </td>
           </tr>
         {/each}
@@ -647,7 +677,7 @@
     </table>
   {:else}
     <div class="faint" style="text-align: center; padding: 18px">
-      No pinned priorities — press 📌 Pin on a process row above.
+      No pinned priorities — press Pin on a process row above.
     </div>
   {/if}
 </div>

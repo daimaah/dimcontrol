@@ -133,7 +133,7 @@
 <div class="section-gap"></div>
 
 <div class="card">
-  <h3 style="margin: 0 0 10px; font-size: 14px">System</h3>
+  <h3>System</h3>
   <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 40px">
     <div>
       <div class="kv"><span class="k">Uptime</span><span>{ui.snapshot ? fmtDuration(ui.snapshot.uptimeSecs) : "—"}</span></div>

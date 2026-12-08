@@ -4,6 +4,7 @@
   import { ui } from "../lib/stores.svelte";
   import { fmtDateTime, severityColor, timeAgo } from "../lib/format";
   import type { AlertEvent } from "../lib/types";
+  import EmptyState from "../components/EmptyState.svelte";
 
   let unackedOnly = $state(false);
   let kindFilter = $state("all");
@@ -158,12 +159,18 @@
 </div>
 
 {#if visible.length === 0}
-  <div class="card faint" style="text-align: center; padding: 60px">
+  <div class="card">
     {#if ui.events.length === 0}
-      No events yet. Alerts will appear here — e.g. when an app makes its first
-      connection to a new host, or the hosts file changes.
+      <EmptyState icon="inbox" title="No events yet">
+        Alerts will appear here — e.g. when an app makes its first connection to
+        a new host, an unknown startup item registers itself, or the hosts file
+        changes.
+      </EmptyState>
     {:else}
-      No events match the current filters.
+      <EmptyState icon="search" title="No events match the current filters">
+        Loosen the kind or severity filters above, or clear “unacknowledged
+        only”.
+      </EmptyState>
     {/if}
   </div>
 {:else}
@@ -185,8 +192,7 @@
               <span>{timeAgo(ev.timestampMs)}</span>
               {#if whitelistable(ev)}
                 <button
-                  class="btn primary"
-                  style="padding: 2px 10px; font-size: 11.5px"
+                  class="btn sm primary"
                   disabled={working}
                   onclick={() => whitelist(ev.appPath!, ev.id)}
                 >
@@ -196,11 +202,8 @@
               {#if ev.acknowledged}
                 <span class="faint">acknowledged</span>
               {:else}
-                <button
-                  class="btn"
-                  style="padding: 2px 10px; font-size: 11.5px"
-                  disabled={working}
-                  onclick={() => ack(ev.id)}>Acknowledge</button
+                <button class="btn sm" disabled={working} onclick={() => ack(ev.id)}>
+                  Acknowledge</button
                 >
               {/if}
             </div>
