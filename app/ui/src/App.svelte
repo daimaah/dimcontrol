@@ -6,6 +6,7 @@
   import Processes from "./pages/Processes.svelte";
   import Firewall from "./pages/Firewall.svelte";
   import Usage from "./pages/Usage.svelte";
+  import Map from "./pages/Map.svelte";
   import History from "./pages/History.svelte";
   import Events from "./pages/Events.svelte";
   import Settings from "./pages/Settings.svelte";
@@ -32,6 +33,11 @@
       id: "usage",
       label: "Usage",
       icon: "M12 3 7 8h3v5h4V8h3l-5-5Zm-6 9v4H3l4 4 4-4H8v-4H6Zm6 4h3v-4h-4v4H6l5 5 5-5h-3Z",
+    },
+    {
+      id: "map",
+      label: "Map",
+      icon: "M12 2C7.58 2 4 5.58 4 10c0 4.17 3.13 7.55 8 12 4.87-4.45 8-7.83 8-12 0-4.42-3.58-8-8-8Zm0 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z",
     },
     {
       id: "history",
@@ -114,6 +120,8 @@
       <Firewall />
     {:else if ui.page === "usage"}
       <Usage />
+    {:else if ui.page === "map"}
+      <Map />
     {:else if ui.page === "history"}
       <History metrics={ui.metrics} />
     {:else if ui.page === "events"}

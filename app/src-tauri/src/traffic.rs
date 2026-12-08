@@ -42,9 +42,15 @@ fn session_alive(snapshot: Option<&TrafficSnapshot>) -> bool {
     }
 }
 
-fn read_snapshot() -> Option<TrafficSnapshot> {
+pub(crate) fn read_snapshot() -> Option<TrafficSnapshot> {
     let bytes = std::fs::read(snapshot_path()).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// Whether the helper reports its ETW session as registered, via the
+/// snapshot's debug block (used by the geo/map layer for status display).
+pub(crate) fn read_session_registered() -> Option<bool> {
+    read_snapshot().and_then(|s| s.debug.session_registered)
 }
 
 #[derive(Serialize)]

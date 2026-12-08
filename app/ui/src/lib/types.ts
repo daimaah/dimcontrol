@@ -235,3 +235,25 @@ export interface UsageResponse {
   updatedMs: number | null;
   apps: UsageApp[];
 }
+
+export interface MapHost {
+  ip: string;
+  sent: number;
+  recv: number;
+}
+
+export interface MapCountry {
+  iso2: string;
+  sent: number;
+  recv: number;
+  hostCount: number;
+  hosts: MapHost[];
+}
+
+export interface MapTrafficResponse {
+  active: boolean;
+  sessionRegistered: boolean | null;
+  geoReady: boolean;
+  countries: MapCountry[];
+  unresolved: number;
+}

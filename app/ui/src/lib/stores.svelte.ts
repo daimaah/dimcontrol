@@ -5,6 +5,7 @@ export type Page =
   | "processes"
   | "firewall"
   | "usage"
+  | "map"
   | "history"
   | "events"
   | "settings";

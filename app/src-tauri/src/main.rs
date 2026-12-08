@@ -4,6 +4,7 @@
 
 mod commands;
 mod firewall;
+mod geo;
 mod priority;
 mod startup;
 mod state;
@@ -56,6 +57,9 @@ fn main() {
             traffic::traffic_start,
             traffic::traffic_stop,
             traffic::traffic_usage,
+            geo::geo_status,
+            geo::geo_download,
+            geo::map_traffic,
         ])
         .setup(|app| {
             let app_state = state::init(app.handle())?;
