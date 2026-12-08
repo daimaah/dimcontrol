@@ -19,6 +19,7 @@
     { value: "hosts-file-change", label: "Hosts" },
     { value: "first-run", label: "New app" },
     { value: "new-device", label: "Devices" },
+    { value: "bandwidth", label: "Bandwidth" },
     { value: "temperature", label: "Temperature" },
     { value: "resource", label: "Resource" },
   ];
@@ -90,6 +91,8 @@
         return "New app";
       case "new-device":
         return "Device";
+      case "bandwidth":
+        return "Bandwidth";
       case "temperature":
         return "Temperature";
       default:

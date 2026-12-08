@@ -221,6 +221,71 @@
         </div>
         <input type="number" min="10" max="3600" step="10" bind:value={draft.alerts.sustainedSecs} style="width: 90px" />
       </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Bandwidth hog alert</div>
+          <div class="setting-desc">
+            Alert when one app keeps transferring above the rate below
+            (upload + download combined, IO-counter estimate).
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.alerts.bandwidthHogEnabled} />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Hog rate threshold (MB/s)</div>
+          <div class="setting-desc">
+            Combined upload + download per second that counts as hogging.
+          </div>
+        </div>
+        <input
+          type="number"
+          min="1"
+          max="10000"
+          step="1"
+          value={Math.max(1, Math.round(draft.alerts.hogRateBps / 1_000_000))}
+          onchange={(e) =>
+            (draft!.alerts.hogRateBps =
+              Math.max(1, Math.round(+e.currentTarget.value || 1)) * 1_000_000)}
+          style="width: 90px"
+        />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Hog sustained for (seconds)</div>
+          <div class="setting-desc">How long the rate must stay above the threshold.</div>
+        </div>
+        <input
+          type="number"
+          min="5"
+          max="3600"
+          step="5"
+          bind:value={draft.alerts.hogSustainedSecs}
+          style="width: 90px"
+        />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Daily data quota (GB, 0 disables)</div>
+          <div class="setting-desc">
+            Warn once per app and day when its estimated transfer reaches
+            this amount. Resets at midnight UTC.
+          </div>
+        </div>
+        <input
+          type="number"
+          min="0"
+          max="1000"
+          step="0.5"
+          value={+(draft.alerts.dailyQuotaBytes / 1_073_741_824).toFixed(1)}
+          onchange={(e) =>
+            (draft!.alerts.dailyQuotaBytes = Math.max(
+              0,
+              Math.round((+e.currentTarget.value || 0) * 1_073_741_824),
+            ))}
+          style="width: 90px"
+        />
+      </div>
     </div>
 
     <div class="settings-section">

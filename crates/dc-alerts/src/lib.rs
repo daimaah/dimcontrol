@@ -19,6 +19,9 @@ const TEMP_COOLDOWN_MS: i64 = 10 * 60_000;
 const RESOURCE_COOLDOWN_MS: i64 = 15 * 60_000;
 const HOSTS_ALERT_COOLDOWN_MS: i64 = 30_000;
 const STARTUP_SCAN_EVERY_TICKS: u64 = 15;
+/// dt between bandwidth checks is clamped to this (a pause or laptop sleep
+/// must not mass-credit hours of "transfer" to whatever runs next).
+const BANDWIDTH_DT_CAP_MS: i64 = 15_000;
 
 pub struct AlertEngine {
     settings: Arc<RwLock<Settings>>,
@@ -42,6 +45,15 @@ pub struct AlertEngine {
     mem_hist: VecDeque<(i64, f32)>,
     cpu_alert_until_ms: i64,
     mem_alert_until_ms: i64,
+    /// Apps currently breaching the hog threshold: ident -> (breach start,
+    /// last alert). Entries are removed when the rate drops back below.
+    hog_tracks: HashMap<String, (i64, i64)>,
+    /// Per-app estimated bytes transferred during the current UTC day.
+    quota_today: HashMap<String, u64>,
+    /// UTC day index the quota map belongs to; rollover clears it.
+    quota_day: i64,
+    quota_alerted: HashSet<String>,
+    last_bw_check_ms: Option<i64>,
     tick: u64,
 }
 
@@ -70,6 +82,11 @@ impl AlertEngine {
             mem_hist: VecDeque::new(),
             cpu_alert_until_ms: 0,
             mem_alert_until_ms: 0,
+            hog_tracks: HashMap::new(),
+            quota_today: HashMap::new(),
+            quota_day: 0,
+            quota_alerted: HashSet::new(),
+            last_bw_check_ms: None,
             tick: 0,
         }
     }
@@ -127,8 +144,102 @@ impl AlertEngine {
         if cfg.temperature_threshold_c > 0.0 {
             self.check_temps(snap, now_ms, &cfg.temperature_threshold_c, &mut out);
         }
+        if cfg.bandwidth_hog_enabled || cfg.daily_quota_bytes > 0 {
+            self.check_bandwidth(procs, now_ms, &cfg, &mut out);
+        }
         self.check_sustained(snap, now_ms, &cfg, &mut out);
         out
+    }
+
+    /// Bandwidth hog + daily quota, from the per-process IO-counter rate
+    /// estimate (combined directions — the always-on source; exact
+    /// per-direction numbers only exist while the ETW session runs).
+    fn check_bandwidth(
+        &mut self,
+        procs: &[ProcessInfo],
+        now_ms: i64,
+        cfg: &dc_core::AlertSettings,
+        out: &mut Vec<AlertEvent>,
+    ) {
+        // UTC day bucket; rollover resets the per-app accumulation.
+        let day = now_ms.div_euclid(86_400_000);
+        if self.quota_day != day {
+            self.quota_day = day;
+            self.quota_today.clear();
+            self.quota_alerted.clear();
+        }
+        let dt_ms = match self.last_bw_check_ms {
+            Some(t) => (now_ms - t).clamp(0, BANDWIDTH_DT_CAP_MS),
+            None => 0,
+        };
+        self.last_bw_check_ms = Some(now_ms);
+
+        let quota_on = cfg.daily_quota_bytes > 0;
+        for p in procs {
+            let ident = p.path.as_deref().unwrap_or(&p.name).to_ascii_lowercase();
+
+            // Hog: rate above threshold, sustained, one alert per cooldown.
+            if cfg.bandwidth_hog_enabled && p.net_bps >= cfg.hog_rate_bps as f64 {
+                let since = match self.hog_tracks.get(&ident) {
+                    Some(&(since, _)) => since,
+                    None => {
+                        self.hog_tracks.insert(ident.clone(), (now_ms, 0));
+                        now_ms
+                    }
+                };
+                let sustained_for = (now_ms - since) as u64;
+                let last_alert = self.hog_tracks.get(&ident).map(|&(_, la)| la).unwrap_or(0);
+                let cooled = last_alert == 0 || now_ms - last_alert >= RESOURCE_COOLDOWN_MS;
+                if sustained_for >= cfg.hog_sustained_secs * 1000 && cooled {
+                    if let Some(entry) = self.hog_tracks.get_mut(&ident) {
+                        entry.1 = now_ms;
+                    }
+                    out.push(make_event(
+                        now_ms,
+                        AlertKind::Bandwidth,
+                        Severity::Warning,
+                        "Bandwidth hog detected",
+                        format!(
+                            "{} has been transferring about {}/s for {} s (IO-counter estimate, combined directions).",
+                            display_name(&ident),
+                            fmt_bytes(p.net_bps),
+                            sustained_for / 1000
+                        ),
+                        Some(ident.clone()),
+                    ));
+                }
+            } else if p.net_bps < cfg.hog_rate_bps as f64 {
+                // Below threshold: forget the breach so it re-arms cleanly.
+                self.hog_tracks.remove(&ident);
+            }
+
+            // Quota: accumulate the estimated transfer for the day. The very
+            // first check has no elapsed time to credit.
+            if quota_on && dt_ms > 0 {
+                let bytes = (p.net_bps * (dt_ms as f64 / 1000.0)) as u64;
+                let acc = self.quota_today.entry(ident.clone()).or_insert(0);
+                *acc = acc.saturating_add(bytes);
+                let over = *acc >= cfg.daily_quota_bytes;
+                if over && !self.quota_alerted.contains(&ident) {
+                    self.quota_alerted.insert(ident.clone());
+                    out.push(make_event(
+                        now_ms,
+                        AlertKind::Bandwidth,
+                        Severity::Warning,
+                        "Daily data quota reached",
+                        format!(
+                            "{} has used about {} of network data today (IO-counter estimate).",
+                            display_name(&ident),
+                            fmt_bytes(*acc as f64)
+                        ),
+                        Some(ident.clone()),
+                    ));
+                }
+            }
+        }
+        if self.quota_today.len() > 4_096 {
+            self.quota_today.clear();
+        }
     }
 
     fn check_hosts(&mut self, now_ms: i64, out: &mut Vec<AlertEvent>) {
@@ -371,6 +482,31 @@ fn is_local_host(host: &str) -> bool {
     h == "::1" || h == "::" || h == "0.0.0.0" || h.starts_with("127.") || h.starts_with("169.254.")
 }
 
+/// Basename of a lowercased path-or-name ident, for messages.
+fn display_name(ident: &str) -> String {
+    ident
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(ident)
+        .to_string()
+}
+
+/// Compact byte rate/amount formatting for alert messages.
+fn fmt_bytes(n: f64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n.max(0.0);
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{v:.0} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
 /// Severity + wording for a newly added startup item, based on whitelist
 /// membership of its extracted executable path.
 fn classify_startup_add(
@@ -580,6 +716,105 @@ mod tests {
             name: path.rsplit(['\\', '/']).next().unwrap_or(path).into(),
             ..Default::default()
         }
+    }
+
+    fn proc_at_rate(path: &str, net_bps: f64) -> ProcessInfo {
+        ProcessInfo {
+            net_bps,
+            ..proc_at(path)
+        }
+    }
+
+    fn hog_settings() -> Settings {
+        Settings {
+            alerts: AlertSettings {
+                bandwidth_hog_enabled: true,
+                hog_rate_bps: 100_000,
+                hog_sustained_secs: 10,
+                daily_quota_bytes: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn hog_alerts_after_sustained_breach_then_rearms() {
+        let mut e = engine();
+        e.settings = Arc::new(RwLock::new(hog_settings()));
+        let s = snap(1.0, 1.0);
+        let p = proc_at_rate(r"C:\Tools\downloader.exe", 200_000.0);
+
+        // Below the sustained window: silent.
+        assert!(e.check(&s, std::slice::from_ref(&p), 1_000).is_empty());
+        assert!(e.check(&s, std::slice::from_ref(&p), 6_000).is_empty());
+        // Sustained 10 s: exactly one alert.
+        let alerts = e.check(&s, std::slice::from_ref(&p), 11_000);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, AlertKind::Bandwidth);
+        assert!(alerts[0].message.contains("downloader.exe"));
+        // Still breaching: cooldown suppresses repeats.
+        assert!(e.check(&s, std::slice::from_ref(&p), 30_000).is_empty());
+
+        // Rate drops: the breach track is removed…
+        let idle = proc_at_rate(r"C:\Tools\downloader.exe", 0.0);
+        assert!(e.check(&s, std::slice::from_ref(&idle), 40_000).is_empty());
+        // …so a fresh breach must sustain again before alerting.
+        assert!(e.check(&s, std::slice::from_ref(&p), 45_000).is_empty());
+        let alerts = e.check(&s, std::slice::from_ref(&p), 56_000);
+        assert_eq!(alerts.len(), 1, "re-armed after the rate dropped");
+    }
+
+    #[test]
+    fn hog_respects_the_toggle() {
+        let mut e = engine();
+        e.settings = Arc::new(RwLock::new(Settings {
+            alerts: AlertSettings {
+                bandwidth_hog_enabled: false,
+                hog_rate_bps: 100_000,
+                hog_sustained_secs: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        let s = snap(0.0, 0.0);
+        let p = proc_at_rate(r"C:\Tools\hog.exe", 500_000.0);
+        for t in 1..=20 {
+            assert!(e.check(&s, std::slice::from_ref(&p), t * 1_000).is_empty());
+        }
+    }
+
+    #[test]
+    fn quota_fires_once_per_day_and_resets() {
+        let mut e = engine();
+        e.settings = Arc::new(RwLock::new(Settings {
+            alerts: AlertSettings {
+                bandwidth_hog_enabled: false,
+                daily_quota_bytes: 1_000_000,
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        let s = snap(0.0, 0.0);
+        // 500 KB/s: the first tick has no dt, the next two accumulate 1 MB.
+        let p = proc_at_rate(r"C:\Apps\sync.exe", 500_000.0);
+        let day_start = 15 * 86_400_000i64;
+        assert!(e
+            .check(&s, std::slice::from_ref(&p), day_start + 1_000)
+            .is_empty());
+        assert!(e
+            .check(&s, std::slice::from_ref(&p), day_start + 2_000)
+            .is_empty());
+        let alerts = e.check(&s, std::slice::from_ref(&p), day_start + 3_000);
+        assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].message.contains("sync.exe"));
+        // Same day: no repeat.
+        assert!(e
+            .check(&s, std::slice::from_ref(&p), day_start + 3_000)
+            .is_empty());
+        // Next UTC day: quota resets, the app alerts again.
+        let alerts = e.check(&s, std::slice::from_ref(&p), day_start + 26 * 3_600_000);
+        assert_eq!(alerts.len(), 1, "day rollover re-arms the quota");
     }
 
     #[test]

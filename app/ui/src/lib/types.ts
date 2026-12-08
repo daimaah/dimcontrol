@@ -136,7 +136,8 @@ export type AlertKind =
   | "temperature"
   | "resource"
   | "first-run"
-  | "new-device";
+  | "new-device"
+  | "bandwidth";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -179,6 +180,12 @@ export interface AlertSettings {
   cpuThresholdPct: number;
   memoryThresholdPct: number;
   sustainedSecs: number;
+  /** Sustained per-app transfer rate alert (IO-counter estimate). */
+  bandwidthHogEnabled: boolean;
+  hogRateBps: number;
+  hogSustainedSecs: number;
+  /** Per-app estimated bytes per UTC day; 0 disables. */
+  dailyQuotaBytes: number;
 }
 
 export interface Settings {

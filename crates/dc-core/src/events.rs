@@ -12,6 +12,8 @@ pub enum AlertKind {
     FirstRun,
     /// A MAC address never seen before appeared on the LAN.
     NewDevice,
+    /// Sustained high transfer rate or daily data quota reached.
+    Bandwidth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -81,8 +81,16 @@ DimControl Connect); its distinctive extras are network *accounting* and LAN
       hostnames, MAC-vendor names via the IEEE OUI registry (opt-in ~2 MB
       download) with a small built-in fallback, "new device joined" alerts
       (first scan adopts silently), and This PC / Router / new badges.
-- [ ] **Bandwidth-hog alerts** — per-app sustained-rate and daily-quota
-      thresholds in the alert engine.
+- [x] **Bandwidth-hog alerts** — per-app sustained-rate and daily-quota
+      thresholds in the alert engine, fed by the always-on IO-counter
+      estimate (combined directions). Hog: one Warning when an app stays
+      above the rate threshold for the sustained window, re-arming when the
+      rate drops; quota: once per app per UTC day, resetting at midnight.
+      Both configurable in Settings → Alerts (rate MB/s, window seconds,
+      quota GB, 0 disables). Estimator caveat: traffic that Windows handles
+      via kernel-mode TLS (schannel TLS 1.3 offload) can land in another
+      process's IO counters — the exact per-app numbers from the ETW
+      session remain the authoritative source.
 - [ ] **Firewall event feed** — blocked connections surface in the Events
       stream (WFP filter observations), not just manual block/unblock.
 

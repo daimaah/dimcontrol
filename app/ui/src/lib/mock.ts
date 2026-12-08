@@ -34,6 +34,10 @@ const mockSettings: Settings = {
     cpuThresholdPct: 0,
     memoryThresholdPct: 0,
     sustainedSecs: 60,
+    bandwidthHogEnabled: true,
+    hogRateBps: 10_000_000,
+    hogSustainedSecs: 30,
+    dailyQuotaBytes: 0,
   },
   lan: {
     enabled: true,

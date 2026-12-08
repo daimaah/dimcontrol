@@ -51,6 +51,15 @@ pub struct AlertSettings {
     pub memory_threshold_pct: f32,
     /// How long CPU/memory must stay above threshold before alerting.
     pub sustained_secs: u64,
+    /// Alert when one app transfers above `hog_rate_bps` (combined
+    /// directions, IO-counter estimate) for `hog_sustained_secs`.
+    pub bandwidth_hog_enabled: bool,
+    /// Bytes per second; the hog alert threshold.
+    pub hog_rate_bps: u64,
+    /// Seconds the rate must stay above the threshold.
+    pub hog_sustained_secs: u64,
+    /// Per-app estimated bytes per calendar day; 0 disables.
+    pub daily_quota_bytes: u64,
 }
 
 impl Default for AlertSettings {
@@ -64,6 +73,10 @@ impl Default for AlertSettings {
             cpu_threshold_pct: 0.0,
             memory_threshold_pct: 0.0,
             sustained_secs: 60,
+            bandwidth_hog_enabled: true,
+            hog_rate_bps: 10_000_000,
+            hog_sustained_secs: 30,
+            daily_quota_bytes: 0,
         }
     }
 }
@@ -92,6 +105,15 @@ impl Settings {
         self.alerts.memory_threshold_pct = self.alerts.memory_threshold_pct.clamp(0.0, 100.0);
         self.alerts.sustained_secs = self.alerts.sustained_secs.clamp(10, 3600);
         self.lan.scan_interval_min = self.lan.scan_interval_min.clamp(1, 1440);
+        self.alerts.hog_rate_bps = self.alerts.hog_rate_bps.clamp(100_000, 10_000_000_000);
+        self.alerts.hog_sustained_secs = self.alerts.hog_sustained_secs.clamp(5, 3600);
+        // 0 disables the quota; otherwise keep it in a sane range.
+        if self.alerts.daily_quota_bytes != 0 {
+            self.alerts.daily_quota_bytes = self
+                .alerts
+                .daily_quota_bytes
+                .clamp(100_000_000, 1_000_000_000_000);
+        }
     }
 
     pub fn load(path: &Path) -> Settings {
