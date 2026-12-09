@@ -2,12 +2,14 @@
   import { onMount } from "svelte";
   import { cmd } from "../lib/bridge";
   import { ui } from "../lib/stores.svelte";
-  import { fmtDateTime } from "../lib/format";
-  import type { FirewallStatus } from "../lib/types";
+  import { fmtDateTime, fmtBytes } from "../lib/format";
+  import type { FirewallActivity, FirewallStatus } from "../lib/types";
   import Icon from "../components/Icon.svelte";
   import EmptyState from "../components/EmptyState.svelte";
+  import Sparkline from "../components/Sparkline.svelte";
 
   let status = $state<FirewallStatus | null>(null);
+  let activity = $state<FirewallActivity[]>([]);
   let busy = $state<string | null>(null);
   let error = $state("");
   let notice = $state("");
@@ -30,6 +32,11 @@
 
   async function refresh(): Promise<void> {
     status = await cmd<FirewallStatus>("firewall_status").catch(() => null);
+    activity = await cmd<FirewallActivity[]>("firewall_activity").catch(() => []);
+  }
+
+  function activityFor(path: string): FirewallActivity | undefined {
+    return activity.find((a) => a.appPath.toLowerCase() === path.toLowerCase());
   }
 
   async function apply(appPath: string, blocked: boolean): Promise<void> {
@@ -60,6 +67,36 @@
     } finally {
       busy = null;
     }
+  }
+
+  let cleaningUp = $state(false);
+  async function cleanup(): Promise<void> {
+    cleaningUp = true;
+    error = "";
+    notice = "";
+    try {
+      const before = status?.rules.length ?? 0;
+      status = await cmd<FirewallStatus>("firewall_cleanup");
+      notice = `Removed ${before - (status.rules.length ?? 0)} rule(s) for uninstalled apps.`;
+      await refresh();
+    } catch (e) {
+      error = String(e);
+    } finally {
+      cleaningUp = false;
+    }
+  }
+
+  const uninstalledCount = $derived(
+    activity.filter((a) => a.status === "uninstalled").length,
+  );
+
+  function verdictChip(a: FirewallActivity | undefined): string {
+    const v = a?.verdict;
+    if (!v) return "—";
+    if (v.verdict === "malicious") return `${v.positives}/${v.total} malicious`;
+    if (v.verdict === "suspicious") return `${v.positives}/${v.total} suspicious`;
+    if (v.verdict === "clean") return `${v.total - v.positives}/${v.total} clean`;
+    return `${v.positives}/${v.total}`;
   }
 
   function ruleFor(path: string): FirewallStatus["rules"][number] | undefined {
@@ -190,6 +227,17 @@
         {status.statusUpdatedMs ? fmtDateTime(status.statusUpdatedMs) : "—"}
       </span>
     {/if}
+    {#if uninstalledCount > 0}
+      <button
+        class="btn"
+        style="padding: 4px 12px; font-size: 12px"
+        title="Remove rules whose executables no longer exist (one UAC prompt)"
+        disabled={cleaningUp}
+        onclick={cleanup}
+      >
+        {cleaningUp ? "Cleaning…" : `Clean up ${uninstalledCount} uninstalled`}
+      </button>
+    {/if}
     <button class="btn" style="padding: 4px 12px; font-size: 12px" onclick={refresh}>Refresh</button>
   </div>
   {#if status && status.rules.length > 0}
@@ -198,16 +246,22 @@
         <tr>
           <th class="no-sort">Executable path</th>
           <th class="no-sort">State</th>
-          <th class="no-sort">Changed</th>
+          <th class="no-sort">Reputation</th>
+          <th class="no-sort">Traffic (60 min)</th>
+          <th class="no-sort num">In/Out</th>
           <th class="no-sort num">Live</th>
           <th class="no-sort num">Action</th>
         </tr>
       </thead>
       <tbody>
         {#each status.rules as rule (rule.appPath)}
+          {@const act = activityFor(rule.appPath)}
           <tr>
             <td title={rule.appPath}>
               <span class="mono path-clip" style="user-select: text">{rule.appPath}</span>
+              {#if act?.status === "uninstalled"}
+                <span class="chip" title="The executable no longer exists on disk">uninstalled</span>
+              {/if}
             </td>
             <td>
               {#if rule.blocked}
@@ -216,7 +270,36 @@
                 <span class="muted">Allowed</span>
               {/if}
             </td>
-            <td class="faint">{fmtDateTime(rule.updatedMs)}</td>
+            <td title="VirusTotal verdict (hash-only lookups; opt-in API key in Settings)">
+              {#if act?.verdict?.verdict === "malicious"}
+                <span style="color: var(--red); font-weight: 600">{verdictChip(act)}</span>
+              {:else if act?.verdict?.verdict === "suspicious"}
+                <span style="color: var(--amber); font-weight: 600">{verdictChip(act)}</span>
+              {:else if act?.verdict}
+                <span style="color: var(--green)">{verdictChip(act)}</span>
+              {:else}
+                <span class="faint">—</span>
+              {/if}
+            </td>
+            <td style="width: 140px">
+              {#if act && act.sparkline.some((v) => v > 0)}
+                <div style="display: flex; align-items: center; gap: 8px">
+                  <div style="width: 90px">
+                    <Sparkline values={act.sparkline} color="var(--accent)" height={20} />
+                  </div>
+                  <span class="faint" style="font-size: 11px">{fmtBytes(act.sparkline.reduce((a, b) => a + b, 0))}</span>
+                </div>
+              {:else}
+                <span class="faint">—</span>
+              {/if}
+            </td>
+            <td class="num" title="Established connections to LAN / non-LAN hosts">
+              {#if act && (act.inCount > 0 || act.outCount > 0)}
+                {act.inCount}/{act.outCount}
+              {:else}
+                <span class="faint">—</span>
+              {/if}
+            </td>
             <td class="num">
               {#if status.activeBlocked.some((p) => p.toLowerCase() === rule.appPath.toLowerCase())}
                 <span class="sig" style="color: var(--green)">

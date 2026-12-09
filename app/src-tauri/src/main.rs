@@ -6,6 +6,7 @@ mod commands;
 mod firewall;
 mod geo;
 mod lan;
+mod monitor;
 mod priority;
 mod startup;
 mod state;
@@ -48,6 +49,9 @@ fn main() {
             firewall::firewall_status,
             firewall::firewall_set_block,
             firewall::firewall_remove_rule,
+            firewall::firewall_activity,
+            firewall::firewall_cleanup,
+            commands::vt_status,
             priority::set_process_priority,
             priority::priority_rules,
             priority::set_priority_rule,

@@ -12,6 +12,10 @@ pub struct Settings {
     pub alerts: AlertSettings,
     /// LAN device inventory ("Things" page) scanning.
     pub lan: LanSettings,
+    /// Machine-wide data plan quota (GlassWire's "Data Plan").
+    pub data_plan: DataPlanSettings,
+    /// VirusTotal reputation lookups (opt-in, hash-only).
+    pub virustotal: VtSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +30,9 @@ pub struct LanSettings {
     /// Alert when a gateway IP starts resolving to a different MAC — the
     /// classic ARP-spoofing signature.
     pub alert_arp_spoofing: bool,
+    /// Enrich discovered devices with mDNS/SSDP names (multicast probes of
+    /// the LOCAL network only).
+    pub fingerprinting: bool,
 }
 
 impl Default for LanSettings {
@@ -35,6 +42,87 @@ impl Default for LanSettings {
             scan_interval_min: 10,
             alert_new_devices: true,
             alert_arp_spoofing: true,
+            fingerprinting: true,
+        }
+    }
+}
+
+/// Quota period for the machine-wide data plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataPlanPeriod {
+    Day,
+    Week,
+    Month,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataPlanSettings {
+    /// Machine-wide transfer bytes per period; 0 disables.
+    pub quota_bytes: u64,
+    /// Quota period length.
+    pub period: DataPlanPeriod,
+    /// Subtract the exact LAN-side bytes (recorded while the ETW session
+    /// runs) from the always-on estimate before comparing to the quota.
+    /// Without a session the estimate unavoidably includes LAN traffic.
+    pub exclude_lan: bool,
+}
+
+impl Default for DataPlanSettings {
+    fn default() -> Self {
+        Self {
+            quota_bytes: 0,
+            period: DataPlanPeriod::Month,
+            exclude_lan: false,
+        }
+    }
+}
+
+/// Start (epoch ms, inclusive) of the period containing `now_ms`.
+pub fn period_start_ms(now_ms: i64, period: DataPlanPeriod) -> i64 {
+    match period {
+        DataPlanPeriod::Day => now_ms.div_euclid(86_400_000) * 86_400_000,
+        DataPlanPeriod::Week => {
+            // UTC weeks start Monday: day index shifted by 3 (Thu 1970-01-01).
+            let day = now_ms.div_euclid(86_400_000);
+            (day - (day + 3).rem_euclid(7)) * 86_400_000
+        }
+        DataPlanPeriod::Month => {
+            // Civil UTC month start: decompose days-since-epoch with the
+            // Hinnant civil_from_days algorithm, then rewind to day 1 of the
+            // month (the leap-year-accurate month length lives in the mp/doy
+            // arithmetic — no year/month bookkeeping needed).
+            let days = now_ms.div_euclid(86_400_000);
+            let z = days + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z - era * 146_097; // [0, 146096]
+            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+            let mp = (5 * doy + 2) / 153; // [0, 11]
+                                          // First day of this month in epoch days: rewind the day-of-month.
+            let dom = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+            let start_days = days - (dom - 1);
+            start_days * 86_400_000
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VtSettings {
+    /// VirusTotal API key. Empty = disabled. Lookups are hash-only: only the
+    /// SHA-256 of an executable is sent, never the file itself.
+    pub api_key: String,
+    /// Automatically look up executables that are actively using the network.
+    pub auto_scan: bool,
+}
+
+impl Default for VtSettings {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            auto_scan: true,
         }
     }
 }
@@ -107,6 +195,8 @@ impl Default for Settings {
             launch_on_startup: false,
             alerts: AlertSettings::default(),
             lan: LanSettings::default(),
+            data_plan: DataPlanSettings::default(),
+            virustotal: VtSettings::default(),
         }
     }
 }
@@ -128,6 +218,13 @@ impl Settings {
             self.alerts.daily_quota_bytes = self
                 .alerts
                 .daily_quota_bytes
+                .clamp(100_000_000, 1_000_000_000_000);
+        }
+        // Same convention for the machine-wide data plan.
+        if self.data_plan.quota_bytes != 0 {
+            self.data_plan.quota_bytes = self
+                .data_plan
+                .quota_bytes
                 .clamp(100_000_000, 1_000_000_000_000);
         }
     }
@@ -187,5 +284,56 @@ mod tests {
         let loaded = Settings::load(&path);
         assert_eq!(s, loaded);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn period_start_aligns_to_utc_boundaries() {
+        // Wednesday 2026-12-09 12:34:56.789 UTC (epoch day 20796; day 0 was
+        // a Thursday, so weekday = (day + 3) % 7 → 2 = Wednesday).
+        let now = 1_796_819_696_789i64;
+        let day = period_start_ms(now, DataPlanPeriod::Day);
+        assert_eq!(day % 86_400_000, 0);
+        assert!(now - day < 86_400_000);
+        assert_eq!(day, 20_796 * 86_400_000);
+
+        let week = period_start_ms(now, DataPlanPeriod::Week);
+        assert_eq!(
+            (week / 86_400_000 + 3).rem_euclid(7),
+            0,
+            "week start is a Monday"
+        );
+        // Wednesday: the week started Monday Dec 7, two days back.
+        assert_eq!(week, day - 2 * 86_400_000);
+        // Thursday 2026-12-03: week started Monday 2026-11-30.
+        let thu = 20_790 * 86_400_000 + 3_600_000;
+        let week_thu = period_start_ms(thu, DataPlanPeriod::Week);
+        assert_eq!(week_thu, (20_790 - 3) * 86_400_000);
+        assert_eq!(week_thu + 3 * 86_400_000, thu - 3_600_000);
+
+        let month = period_start_ms(now, DataPlanPeriod::Month);
+        // December 2026 started Dec 1 00:00 UTC = epoch day 20788.
+        assert_eq!(month, 20_788 * 86_400_000);
+
+        // Tricky boundaries: March after a leap Feb and after a non-leap Feb.
+        assert_eq!(
+            period_start_ms(11_047 * 86_400_000, DataPlanPeriod::Month), // 2000-03-31
+            11_017 * 86_400_000 // Mar 1 2000 (leap year: Jan 31 + Feb 29)
+        );
+        assert_eq!(
+            period_start_ms(1_709_164_800_000, DataPlanPeriod::Month), // 2024-02-29
+            19_754 * 86_400_000 // Feb 1 2024 (Jan 1 2024 = day 19723, +31)
+        );
+
+        // Consecutive month starts of 2024 chain with correct month lengths.
+        let mut prev = period_start_ms(1_704_067_200_000, DataPlanPeriod::Month); // Jan 1 2024
+        for len in [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30] {
+            let next = prev + len * 86_400_000;
+            assert_eq!(
+                period_start_ms(next, DataPlanPeriod::Month),
+                next,
+                "month rollover at {next}"
+            );
+            prev = next;
+        }
     }
 }

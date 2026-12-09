@@ -41,6 +41,15 @@ CREATE TABLE IF NOT EXISTS firewall_rules (
     blocked   INTEGER NOT NULL,
     updated_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS vt_verdicts (
+    sha256      TEXT PRIMARY KEY,
+    app_path    TEXT NOT NULL,
+    verdict     TEXT NOT NULL,
+    positives   INTEGER NOT NULL,
+    total       INTEGER NOT NULL,
+    checked_ms  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vt_verdicts_path ON vt_verdicts(app_path, checked_ms);
 CREATE TABLE IF NOT EXISTS priority_rules (
     app_path  TEXT PRIMARY KEY,
     priority  TEXT NOT NULL,
@@ -59,6 +68,7 @@ CREATE TABLE IF NOT EXISTS lan_devices (
     ips           TEXT NOT NULL,
     hostname      TEXT,
     vendor        TEXT,
+    fingerprint   TEXT,
     first_seen_ms INTEGER NOT NULL,
     last_seen_ms  INTEGER NOT NULL,
     is_local      INTEGER NOT NULL DEFAULT 0,
@@ -86,6 +96,9 @@ CREATE TABLE IF NOT EXISTS meta (
 pub struct Store {
     conn: Connection,
 }
+
+/// One cached VirusTotal verdict: (sha256, verdict, positives, total, checked_ms).
+pub type VtVerdictRow = (String, String, u32, u32, i64);
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -137,6 +150,12 @@ impl Store {
         // Migration for databases created before the app_path column existed.
         // Errors are ignored: a duplicate-column error simply means it is done.
         let _ = conn.execute_batch("ALTER TABLE events ADD COLUMN app_path TEXT;");
+        // Additive column migrations (duplicate-column errors simply mean
+        // the migration already ran).
+        let _ = conn.execute_batch("ALTER TABLE lan_devices ADD COLUMN fingerprint TEXT;");
+        let _ = conn.execute_batch(
+            "ALTER TABLE firewall_rules ADD COLUMN last_active_ms INTEGER NOT NULL DEFAULT 0;",
+        );
         Self::migrate_app_traffic_scope(&conn)?;
         Ok(Self { conn })
     }
@@ -388,16 +407,39 @@ impl Store {
     /// All rules, most recently changed first.
     pub fn firewall_rules(&self) -> rusqlite::Result<Vec<FirewallRule>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT app_path, blocked, updated_ms FROM firewall_rules ORDER BY updated_ms DESC",
+            "SELECT app_path, blocked, updated_ms, last_active_ms FROM firewall_rules ORDER BY updated_ms DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(FirewallRule {
                 app_path: row.get(0)?,
                 blocked: row.get::<_, i64>(1)? != 0,
                 updated_ms: row.get(2)?,
+                last_active_ms: row.get(3)?,
             })
         })?;
         rows.collect()
+    }
+
+    /// Stamp `last_active_ms` on every rule whose executable is in `paths`
+    /// (the running set). One transaction for the whole batch — the toucher
+    /// runs every few minutes. NOCASE: rules keep their original path case.
+    pub fn firewall_touch_active(&self, paths: &[String], now_ms: i64) -> rusqlite::Result<usize> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut touched = 0;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE firewall_rules SET last_active_ms = ?1
+                 WHERE app_path = ?2 COLLATE NOCASE AND last_active_ms < ?1",
+            )?;
+            for path in paths {
+                touched += stmt.execute(params![now_ms, path])?;
+            }
+        }
+        tx.commit()?;
+        Ok(touched)
     }
 
     /// Just the currently blocked executables — the helper's desired state.
@@ -531,6 +573,84 @@ impl Store {
         rows.collect()
     }
 
+    /// Persist one VirusTotal verdict (keyed by hash — the same file always
+    /// has the same verdict shape).
+    pub fn vt_upsert(
+        &self,
+        sha256: &str,
+        app_path: &str,
+        verdict: &str,
+        positives: u32,
+        total: u32,
+        checked_ms: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO vt_verdicts (sha256, app_path, verdict, positives, total, checked_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(sha256) DO UPDATE SET app_path = excluded.app_path, verdict = excluded.verdict,
+                 positives = excluded.positives, total = excluded.total, checked_ms = excluded.checked_ms",
+            params![sha256, app_path.to_lowercase(), verdict, positives as i64, total as i64, checked_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Latest cached verdict for one executable path, if any.
+    pub fn vt_get_by_path(&self, app_path: &str) -> rusqlite::Result<Option<VtVerdictRow>> {
+        // sha256, verdict, positives, total, checked_ms
+        self.conn
+            .query_row(
+                "SELECT sha256, verdict, positives, total, checked_ms FROM vt_verdicts
+                 WHERE app_path = ?1 ORDER BY checked_ms DESC LIMIT 1",
+                params![app_path.to_lowercase()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)? as u32,
+                        row.get::<_, i64>(3)? as u32,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()
+    }
+
+    /// Cached verdict for an exact hash, if any.
+    pub fn vt_get_by_hash(&self, sha256: &str) -> rusqlite::Result<Option<VtVerdictRow>> {
+        // sha256, verdict, positives, total, checked_ms
+        self.conn
+            .query_row(
+                "SELECT sha256, verdict, positives, total, checked_ms FROM vt_verdicts
+                 WHERE sha256 = ?1",
+                params![sha256],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)? as u32,
+                        row.get::<_, i64>(3)? as u32,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()
+    }
+
+    /// Hashes we already have verdicts for (re-check freshness against this).
+    pub fn vt_all_hashes(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT sha256 FROM vt_verdicts")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    /// Count of cached verdicts (status card).
+    pub fn vt_count(&self) -> rusqlite::Result<u64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM vt_verdicts", [], |row| {
+                row.get::<_, i64>(0).map(|v| v as u64)
+            })
+    }
+
     /// Small key/value store (the "events viewed" marker and future flags).
     pub fn meta_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.conn.execute(
@@ -585,13 +705,14 @@ impl Store {
         let is_new = existing.is_none();
         if is_new {
             self.conn.execute(
-                "INSERT INTO lan_devices (mac, ips, hostname, vendor, first_seen_ms, last_seen_ms, is_local, is_gateway)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO lan_devices (mac, ips, hostname, vendor, fingerprint, first_seen_ms, last_seen_ms, is_local, is_gateway)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     d.mac,
                     serde_json::to_string(&d.ips).unwrap_or_else(|_| "[]".into()),
                     d.hostname,
                     d.vendor,
+                    d.fingerprint,
                     d.first_seen_ms,
                     d.last_seen_ms,
                     d.is_local as i64,
@@ -601,14 +722,16 @@ impl Store {
         } else {
             self.conn.execute(
                 "UPDATE lan_devices SET ips = ?2, hostname = COALESCE(?3, hostname),
-                        vendor = COALESCE(?4, vendor), last_seen_ms = ?5,
-                        is_local = ?6, is_gateway = ?7
+                        vendor = COALESCE(?4, vendor), fingerprint = COALESCE(?5, fingerprint),
+                        last_seen_ms = ?6,
+                        is_local = ?7, is_gateway = ?8
                  WHERE mac = ?1",
                 params![
                     d.mac,
                     serde_json::to_string(&d.ips).unwrap_or_else(|_| "[]".into()),
                     d.hostname,
                     d.vendor,
+                    d.fingerprint,
                     d.last_seen_ms,
                     d.is_local as i64,
                     d.is_gateway as i64,
@@ -621,7 +744,7 @@ impl Store {
     /// All known LAN devices, most recently seen first.
     pub fn lan_all(&self) -> rusqlite::Result<Vec<LanDevice>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT mac, ips, hostname, vendor, first_seen_ms, last_seen_ms, is_local, is_gateway
+            "SELECT mac, ips, hostname, vendor, fingerprint, first_seen_ms, last_seen_ms, is_local, is_gateway
              FROM lan_devices ORDER BY last_seen_ms DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -631,10 +754,11 @@ impl Store {
                 ips: serde_json::from_str(&ips).unwrap_or_default(),
                 hostname: row.get(2)?,
                 vendor: row.get(3)?,
-                first_seen_ms: row.get(4)?,
-                last_seen_ms: row.get(5)?,
-                is_local: row.get::<_, i64>(6)? != 0,
-                is_gateway: row.get::<_, i64>(7)? != 0,
+                fingerprint: row.get(4)?,
+                first_seen_ms: row.get(5)?,
+                last_seen_ms: row.get(6)?,
+                is_local: row.get::<_, i64>(7)? != 0,
+                is_gateway: row.get::<_, i64>(8)? != 0,
             })
         })?;
         rows.collect()
@@ -747,6 +871,59 @@ mod tests {
     }
 
     #[test]
+    fn firewall_touch_active_stamps_last_seen() {
+        let s = store();
+        s.set_firewall_rule(r"C:\a\app.exe", true, 100).unwrap();
+        s.set_firewall_rule(r"C:\b\other.exe", true, 100).unwrap();
+        assert_eq!(s.firewall_rules().unwrap()[0].last_active_ms, 0);
+
+        // Only the running path gets stamped; repeats never go backwards.
+        s.firewall_touch_active(&[r"C:\A\APP.EXE".to_string()], 5_000)
+            .unwrap();
+        let rules = s.firewall_rules().unwrap();
+        let app = rules
+            .iter()
+            .find(|r| r.app_path == r"C:\a\app.exe")
+            .unwrap();
+        let other = rules
+            .iter()
+            .find(|r| r.app_path == r"C:\b\other.exe")
+            .unwrap();
+        assert_eq!(app.last_active_ms, 5_000);
+        assert_eq!(other.last_active_ms, 0);
+
+        s.firewall_touch_active(&[r"c:\a\app.exe".to_string()], 4_000)
+            .unwrap();
+        let app = s
+            .firewall_rules()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.app_path == r"C:\a\app.exe")
+            .unwrap();
+        assert_eq!(app.last_active_ms, 5_000, "an older stamp never regresses");
+    }
+
+    #[test]
+    fn vt_verdicts_roundtrip_and_lookup() {
+        let s = store();
+        s.vt_upsert("abc123", r"C:\Apps\chrome.exe", "clean", 0, 70, 1_000)
+            .unwrap();
+        s.vt_upsert("dead99", r"c:\apps\chrome.exe", "malicious", 42, 71, 2_000)
+            .unwrap();
+        assert_eq!(s.vt_count().unwrap(), 2);
+
+        let hit = s.vt_get_by_path(r"C:\Apps\chrome.exe").unwrap().unwrap();
+        // Latest check wins.
+        assert_eq!(hit.0, "dead99");
+        assert_eq!(hit.1, "malicious");
+        assert_eq!(hit.2, 42);
+        assert_eq!(hit.4, 2_000);
+
+        assert!(s.vt_get_by_path(r"C:\Apps\missing.exe").unwrap().is_none());
+        assert!(s.vt_all_hashes().unwrap().contains(&"abc123".to_string()));
+    }
+
+    #[test]
     fn priority_rules_upsert_and_list() {
         let s = store();
         s.set_priority_rule(r"C:\g\game.exe", PriorityClass::High, 100)
@@ -777,6 +954,7 @@ mod tests {
             ips: vec!["192.168.1.50".into()],
             hostname: Some("desk".into()),
             vendor: None,
+            fingerprint: None,
             first_seen_ms: 100,
             last_seen_ms: 100,
             is_local: false,
@@ -813,6 +991,7 @@ mod tests {
             ips: vec!["192.168.1.50".into()],
             hostname: None,
             vendor: None,
+            fingerprint: None,
             first_seen_ms: 100,
             last_seen_ms: 100,
             is_local: false,

@@ -39,6 +39,9 @@ pub struct LanState {
     /// resolving to a DIFFERENT MAC between scans is the ARP-spoofing
     /// signature. None until the first scan adopts silently.
     gateways: Mutex<Option<HashMap<String, String>>>,
+    /// mDNS/SSDP fingerprint names by IP from the latest scan (last
+    /// fingerprinting pass; reused when a scan runs with probes disabled).
+    last_fingerprints: Mutex<Option<HashMap<String, String>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +63,7 @@ impl LanState {
             last_scan: Mutex::new(None),
             oui: Mutex::new(None),
             gateways: Mutex::new(None),
+            last_fingerprints: Mutex::new(None),
         }
     }
 }
@@ -277,9 +281,22 @@ pub(crate) async fn run_scan(
     {
         return Err("scan already in progress".into());
     }
+    // mDNS/SSDP probes overlap the ARP sweep (both take ~3 s on their own).
+    let fingerprinting = state
+        .settings
+        .read()
+        .map(|s| s.lan.fingerprinting)
+        .unwrap_or(true);
+    let fp_handle = if fingerprinting {
+        Some(std::thread::spawn(dc_collect::fingerprint::probe))
+    } else {
+        None
+    };
     let result = tauri::async_runtime::spawn_blocking(collect::scan)
         .await
         .map_err(|e| e.to_string())?;
+    // The probe finished alongside the sweep — collect its ip→name map.
+    store_fingerprints(state, fp_handle);
 
     let alerts_enabled = state
         .settings
@@ -295,6 +312,16 @@ pub(crate) async fn run_scan(
     let baseline = known.is_empty();
     let oui = load_oui(state.inner());
 
+    // mDNS/SSDP fingerprint names by IP (probes already ran during the ARP
+    // sweep window when enabled — see the overlapped spawn below).
+    let fingerprints: HashMap<String, String> = state
+        .lan
+        .last_fingerprints
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default();
+
     let mut devices: Vec<LanDevice> = Vec::new();
     let mut new_events: Vec<AlertEvent> = Vec::new();
     let mut upsert_error: Option<String> = None;
@@ -307,6 +334,7 @@ pub(crate) async fn run_scan(
             ips: vec![entry.ip.clone()],
             hostname: entry.hostname.clone(),
             vendor: vendor::lookup(mac, oui.as_deref()),
+            fingerprint: fingerprints.get(&entry.ip).cloned(),
             first_seen_ms: now,
             last_seen_ms: now,
             is_local,
@@ -421,6 +449,22 @@ pub(crate) async fn run_scan(
     }
     state.lan.scanning.store(false, Ordering::Relaxed);
     Ok(meta)
+}
+
+/// Join the fingerprint probe handle and cache the ip→name map for the next
+/// device pass (called right after the scan's device loop).
+fn store_fingerprints(
+    state: &State<'_, AppState>,
+    handle: Option<std::thread::JoinHandle<Vec<dc_collect::fingerprint::Fingerprint>>>,
+) {
+    let Some(handle) = handle else {
+        return;
+    };
+    let found = handle.join().unwrap_or_default();
+    let map: HashMap<String, String> = found.into_iter().map(|f| (f.ip, f.name)).collect();
+    if let Ok(mut guard) = state.lan.last_fingerprints.lock() {
+        *guard = Some(map);
+    }
 }
 
 /// Background scanner: honors settings (enabled + interval) and explicit

@@ -5,6 +5,7 @@
 
 pub mod authenticode;
 pub mod battery;
+pub mod fingerprint;
 pub mod gpu;
 pub mod lan;
 pub mod netstat;

@@ -168,6 +168,99 @@
         </div>
         <input type="checkbox" bind:checked={draft.lan.alertArpSpoofing} />
       </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Device fingerprinting (mDNS/SSDP)</div>
+          <div class="setting-desc">
+            Discover friendly device names ("Living Room TV", printers,
+            Chromecasts) via multicast probes of the local network only.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.lan.fingerprinting} />
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <h3>Data plan</h3>
+      <div class="setting-row">
+        <div>
+          <div class="main">Machine-wide quota (GB, 0 disables)</div>
+          <div class="setting-desc">
+            Warn once per period when this machine's total transfer
+            (always-on estimate) reaches the quota.
+          </div>
+        </div>
+        <input
+          type="number"
+          min="0"
+          max="100000"
+          step="1"
+          value={+(draft.dataPlan.quotaBytes / 1_073_741_824).toFixed(0)}
+          onchange={(e) =>
+            (draft!.dataPlan.quotaBytes = Math.max(
+              0,
+              Math.round((+e.currentTarget.value || 0) * 1_073_741_824),
+            ))}
+          style="width: 110px"
+        />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Period</div>
+          <div class="setting-desc">Quota resets at the start of each period (UTC).</div>
+        </div>
+        <select bind:value={draft.dataPlan.period}>
+          <option value="day">Day</option>
+          <option value="week">Week</option>
+          <option value="month">Month</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Exclude LAN traffic</div>
+          <div class="setting-desc">
+            Subtract the exact LAN-side bytes recorded while the ETW session
+            (Usage page) runs. Without a session the estimate unavoidably
+            includes LAN traffic.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.dataPlan.excludeLan} />
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <h3>VirusTotal</h3>
+      <div class="setting-row">
+        <div>
+          <div class="main">API key</div>
+          <div class="setting-desc">
+            Optional. With a key set, executables actively using the network
+            are looked up by <strong>SHA-256 hash only</strong> — the file
+            itself never leaves the machine. Get a free key at
+            virustotal.com → profile → API key. Cached verdicts appear in the
+            Firewall page's Reputation column; flagged files raise events.
+            Rate-limited to ~2 lookups/minute (public API limits).
+          </div>
+        </div>
+        <input
+          type="password"
+          placeholder="VirusTotal API key (stays on this machine)"
+          bind:value={draft.virustotal.apiKey}
+          style="width: 240px"
+          autocomplete="off"
+          spellcheck="false"
+        />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Automatic lookups</div>
+          <div class="setting-desc">
+            Look up network-active executables automatically (about two per
+            minute at most, each file once).
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.virustotal.autoScan} />
+      </div>
     </div>
 
     <div class="settings-section">

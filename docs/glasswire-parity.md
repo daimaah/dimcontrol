@@ -88,11 +88,11 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 | WAN vs LAN traffic split | Traffic page Exact mode (ETW rows classified RFC1918/ULA/link-local vs routed) | **Done** (while ETW session runs) |
 | Per-app firewall block/allow, persistent | Firewall page (WFP, 4 ALE layers) | **Done** |
 | Firewall ask mode | — | Gap (notification with quick block) |
-| Firewall profiles | — | Gap |
-| VirusTotal reputation column + events | Authenticode verdict only | Gap |
-| Per-app traffic sparkline in firewall table | — (Process page has CPU sparklines) | Gap |
-| In/Out connection counts in firewall table | — (joinable from netstat) | Gap |
-| Firewall rule cleanup (uninstalled/inactive) | Manual remove only | Gap |
+| Firewall profiles | — | Gap (deferred — default-deny posture design) |
+| VirusTotal reputation column + events | vt_verdicts cache + Reputation column + flagged-file events (opt-in key, hash-only) | **Done** |
+| Per-app traffic sparkline in firewall table | 60-minute estimate sparkline per rule | **Done** |
+| In/Out connection counts in firewall table | live established counts split by LAN/routed scope | **Done** |
+| Firewall rule cleanup (uninstalled/inactive) | uninstalled detection + one-UAC bulk cleanup; inactive-30d via last_active stamps | **Done** |
 | Day-grouped events feed | Events page | **Done** |
 | First network activity | new-connection | **Done** |
 | Device list monitor | new-device | **Done** |
@@ -105,9 +105,9 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 | Internet access monitor | connection alerts overlap | Partial |
 | While you were away digest | Events-page banner (events since last visit) | **Done** |
 | Suspicious hosts monitor | — | Gap (heuristic; low priority) |
-| Data Plan (machine quota, period, excl. LAN) | per-app daily quota only | Partial |
+| Data Plan (machine quota, period, excl. LAN) | machine-wide quota, Day/Week/Month, exclude-LAN via ETW split | **Done** |
 | Things device list | Things page | **Done** |
-| Device fingerprinting (DHCP/SNMP/mDNS/SSDP) | reverse DNS only | Gap |
+| Device fingerprinting (DHCP/SNMP/mDNS/SSDP) | mDNS + SSDP (friendly names, local-net multicast only); DHCP/SNMP future | Partial |
 | Auto-scan + interval | LAN settings | **Done** |
 | Hardware Resources (CPU per app) | Processes page (live) | Partial |
 | Snooze notifications 24 h | pause monitoring (full pause) | Partial |
@@ -140,11 +140,23 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
    classified per remote host and persisted with a `scope` column;
    Estimate/Exact switch on the Traffic page.
 
-**Week 3 — enrichment**
-8. VirusTotal reputation: opt-in API key, hash-only lookups (no uploads),
-   column on Firewall page + "VirusTotal scan result" events.
-9. mDNS + SSDP fingerprinting for Things (device names + types like
-   "Asus RT-AX53U", "Google Home Mini").
+**Week 3 — enrichment** — shipped
+8. ✅ VirusTotal reputation: opt-in API key (Settings), hash-only lookups of
+   network-active executables via a rate-limited app-layer monitor
+   (~2/min, ≤400/day, results cached in `vt_verdicts` keyed by SHA-256),
+   Reputation column on the Firewall page, Warning/Critical events when
+   engines flag a running file.
+9. ✅ mDNS + SSDP fingerprinting for Things: hand-rolled RFC 1035 parser
+   (with compression-pointer support) + M-SEARCH discovery, device
+   description XML fetch restricted to private addresses, names merged
+   per-IP (device friendlyName beats SSDP SERVER beats mDNS label).
+10. ✅ Rule cleanup (uninstalled detection + bulk removal through one UAC
+   prompt; `last_active_ms` stamped by a 10-minute toucher) + per-app
+   60-minute traffic sparklines + live in/out connection counts split by
+   LAN/routed scope. Firewall profiles deferred to week 4.
+11. ✅ Data Plan: machine-wide quota (Day/Week/Month UTC periods) over the
+   always-on estimate in a dedicated app-layer monitor; optional
+   exclude-LAN subtracts the exact LAN bytes the ETW session records.
 10. Firewall profiles + rule cleanup + per-app sparklines/in-out counts.
 11. Data Plan: machine-wide quota (period + traffic type + exclude LAN).
 

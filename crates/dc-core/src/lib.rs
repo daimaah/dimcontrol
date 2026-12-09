@@ -14,7 +14,10 @@ pub mod snapshot;
 pub mod startup;
 pub mod traffic;
 
-pub use config::{AlertSettings, LanSettings, Settings};
+pub use config::{
+    period_start_ms, AlertSettings, DataPlanPeriod, DataPlanSettings, LanSettings, Settings,
+    VtSettings,
+};
 pub use events::{AlertEvent, AlertKind, Severity};
 pub use firewall::{FirewallRule, RuleFile, RULE_FILE_VERSION};
 pub use history::{ip_scope, AppTrafficRow, MinuteRow, Point, SeriesResponse, TrafficScope};

@@ -56,7 +56,7 @@
   }
 
   function deviceName(d: LanDevice): string {
-    return d.hostname ?? d.vendor ?? "Unknown device";
+    return d.hostname ?? d.fingerprint ?? d.vendor ?? "Unknown device";
   }
 
   function isNew(d: LanDevice): boolean {
@@ -174,7 +174,11 @@
               {#if isNew(d)}
                 <span class="chip" style="margin-left: 6px; color: var(--green); border-color: rgba(52,211,153,.4)">new</span>
               {/if}
-              {#if d.hostname && d.vendor}
+              {#if d.fingerprint && d.fingerprint !== deviceName(d)}
+                <div class="faint" style="font-size: 11.5px" title="Discovered via mDNS/SSDP">
+                  {d.fingerprint}
+                </div>
+              {:else if d.hostname && d.vendor}
                 <div class="faint" style="font-size: 11.5px">{d.vendor}</div>
               {/if}
             </td>

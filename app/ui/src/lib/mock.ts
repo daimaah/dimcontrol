@@ -49,6 +49,16 @@ const mockSettings: Settings = {
     scanIntervalMin: 10,
     alertNewDevices: true,
     alertArpSpoofing: true,
+    fingerprinting: true,
+  },
+  dataPlan: {
+    quotaBytes: 0,
+    period: "month",
+    excludeLan: false,
+  },
+  virustotal: {
+    apiKey: "",
+    autoScan: true,
   },
 };
 
@@ -219,6 +229,7 @@ const mockFirewallRules: FirewallStatus["rules"] = [
     appPath: "C:\\Program Files\\sketchy\\toolbar.exe",
     blocked: true,
     updatedMs: Date.now() - 600_000,
+    lastActiveMs: Date.now() - 600_000,
   },
 ];
 
@@ -289,7 +300,7 @@ export function mockCmd(name: string, args?: Record<string, any>): Promise<any> 
         existing.blocked = blocked;
         existing.updatedMs = Date.now();
       } else {
-        mockFirewallRules.push({ appPath: path, blocked, updatedMs: Date.now() });
+        mockFirewallRules.push({ appPath: path, blocked, updatedMs: Date.now(), lastActiveMs: 0 });
       }
       return Promise.resolve(mockFirewallStatus());
     }

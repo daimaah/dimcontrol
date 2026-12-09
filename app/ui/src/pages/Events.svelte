@@ -25,6 +25,8 @@
     { value: "dns-change", label: "DNS" },
     { value: "rdp", label: "Remote desktop" },
     { value: "arp-spoof", label: "ARP" },
+    { value: "data-plan", label: "Data plan" },
+    { value: "virustotal", label: "VirusTotal" },
     { value: "new-device", label: "Devices" },
     { value: "bandwidth", label: "Bandwidth" },
     { value: "firewall", label: "Firewall" },
@@ -107,6 +109,10 @@
         return "Remote desktop";
       case "arp-spoof":
         return "ARP spoof";
+      case "data-plan":
+        return "Data plan";
+      case "virustotal":
+        return "VirusTotal";
       case "new-device":
         return "Device";
       case "bandwidth":

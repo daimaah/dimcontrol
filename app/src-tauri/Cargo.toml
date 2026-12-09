@@ -20,6 +20,7 @@ dc-core = { workspace = true }
 dc-collect = { workspace = true }
 dc-store = { workspace = true }
 dc-alerts = { workspace = true }
+sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"

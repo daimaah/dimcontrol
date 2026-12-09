@@ -88,10 +88,16 @@ auto-scan, bandwidth hog/quota alerts. The ordered parity plan:
       (Events-page banner counting events since the last visit). All
       toggleable in Settings; the sweep runs on its own thread so a hung
       FFI call can never stall the sampler loop.
-- [ ] **Week 3 — enrichment**: VirusTotal hash reputation (opt-in key,
-      hash-only), mDNS/SSDP device fingerprinting for Things, firewall
-      profiles + rule cleanup + per-app sparklines, machine-wide Data Plan
-      quota (period + exclude LAN).
+- [x] **Week 3 — enrichment**: VirusTotal hash reputation (opt-in key,
+      hash-only; rate-limited auto lookups of network-active executables,
+      cached verdicts + reputation column and flagged-file events),
+      mDNS/SSDP device fingerprinting for Things (friendly names like
+      "Tower"/"Living Room TV", multicast probes of the local net only),
+      firewall rule cleanup (uninstalled detection + one-UAC cleanup) +
+      per-app 60-minute traffic sparklines + live in/out connection counts
+      (firewall profiles deferred to week 4 — needs a default-deny posture
+      design), and the machine-wide Data Plan quota (Day/Week/Month period,
+      optional exclude-LAN via the ETW session's exact split).
 - [ ] **Week 4 — ship**: installer + GitHub release, snooze notifications,
       event shields on the history graph, Windows Event Log export.
 

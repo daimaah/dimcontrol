@@ -143,7 +143,9 @@ export type AlertKind =
   | "proxy-change"
   | "dns-change"
   | "rdp"
-  | "arp-spoof";
+  | "arp-spoof"
+  | "data-plan"
+  | "virustotal";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -210,6 +212,8 @@ export interface Settings {
   launchOnStartup: boolean;
   alerts: AlertSettings;
   lan: LanSettings;
+  dataPlan: DataPlanSettings;
+  virustotal: VtSettings;
 }
 
 export interface LanSettings {
@@ -219,6 +223,8 @@ export interface LanSettings {
   alertNewDevices: boolean;
   /** Alert when a gateway IP starts resolving to a different MAC. */
   alertArpSpoofing: boolean;
+  /** mDNS/SSDP friendly-name probes of the local network. */
+  fingerprinting: boolean;
 }
 
 export interface WhitelistEntry {
@@ -230,6 +236,44 @@ export interface FirewallRule {
   appPath: string;
   blocked: boolean;
   updatedMs: number;
+  /** Epoch ms the executable was last seen running (0 = never tracked). */
+  lastActiveMs: number;
+}
+
+export interface VtVerdict {
+  verdict: "clean" | "suspicious" | "malicious" | "unknown" | string;
+  positives: number;
+  total: number;
+}
+
+export interface FirewallActivity {
+  appPath: string;
+  blocked: boolean;
+  /** Last 60 per-minute traffic estimates, oldest first. */
+  sparkline: number[];
+  inCount: number;
+  outCount: number;
+  status: "active" | "idle" | "uninstalled";
+  verdict: VtVerdict | null;
+}
+
+export interface VtStatus {
+  keySet: boolean;
+  autoScan: boolean;
+  cached: number;
+}
+
+export type DataPlanPeriod = "day" | "week" | "month";
+
+export interface DataPlanSettings {
+  quotaBytes: number;
+  period: DataPlanPeriod;
+  excludeLan: boolean;
+}
+
+export interface VtSettings {
+  apiKey: string;
+  autoScan: boolean;
 }
 
 export interface FirewallStatus {
@@ -295,6 +339,8 @@ export interface LanDevice {
   ips: string[];
   hostname: string | null;
   vendor: string | null;
+  /** mDNS/SSDP friendly name (e.g. "Living Room TV") when discovered. */
+  fingerprint?: string | null;
   firstSeenMs: number;
   lastSeenMs: number;
   isLocal: boolean;

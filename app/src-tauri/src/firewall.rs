@@ -140,6 +140,202 @@ pub fn firewall_status(state: State<AppState>) -> FirewallStatus {
     build_status(&state)
 }
 
+/// One rule's live activity row (GlassWire Protect-style table columns).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallActivity {
+    pub app_path: String,
+    pub blocked: bool,
+    /// Estimated transfer over the last 60 minutes (per-minute totals,
+    /// oldest first — feeds the row sparkline).
+    pub sparkline: Vec<u64>,
+    /// Established connections to LAN / non-LAN remote hosts right now.
+    pub in_count: u32,
+    pub out_count: u32,
+    /// active = running now; idle = on disk, not running;
+    /// uninstalled = the executable no longer exists.
+    pub status: &'static str,
+    /// Cached VirusTotal verdict (verdict, positives, total) when present.
+    pub verdict: Option<VtVerdict>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct VtVerdict {
+    pub verdict: String,
+    pub positives: u32,
+    pub total: u32,
+}
+
+/// Live activity for every rule: sparkline, in/out connection counts,
+/// install status and cached VT verdict, all in one IPC round trip.
+#[tauri::command]
+pub fn firewall_activity(state: State<AppState>) -> Result<Vec<FirewallActivity>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "history store unavailable".to_string())?;
+    let rules = store
+        .firewall_rules()
+        .map_err(|e| format!("read rules: {e}"))?;
+
+    let tick = state.tick_rx.borrow().clone();
+    let now = now_ms();
+    let mut out = Vec::new();
+    for rule in &rules {
+        // Sparkline: last 60 per-minute estimates for the rule's basename.
+        let basename = rule
+            .app_path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(&rule.app_path)
+            .to_string();
+        let raw = store
+            .traffic_series(
+                Some(&basename),
+                &[dc_core::TrafficScope::Total],
+                now - 3_600_000,
+                now,
+                1,
+            )
+            .unwrap_or_default();
+        let mut by_minute: std::collections::HashMap<i64, u64> = std::collections::HashMap::new();
+        for (ts, bytes) in raw {
+            by_minute.insert(ts / 60_000, bytes.max(0) as u64);
+        }
+        let start_minute = (now - 3_600_000) / 60_000;
+        let sparkline: Vec<u64> = (0..60)
+            .map(|i| by_minute.get(&(start_minute + i)).copied().unwrap_or(0))
+            .collect();
+
+        // In/out established connections right now, split by remote scope.
+        let mut in_count = 0u32;
+        let mut out_count = 0u32;
+        let mut running = false;
+        for p in tick.processes.iter() {
+            if let Some(path) = &p.path {
+                if path.eq_ignore_ascii_case(&rule.app_path) {
+                    running = true;
+                    for c in p.connections.iter() {
+                        let Some(remote) = &c.remote else { continue };
+                        let host = remote.rsplit_once(':').map(|(h, _)| h).unwrap_or(remote);
+                        match dc_core::ip_scope(host) {
+                            dc_core::TrafficScope::Lan => in_count += 1,
+                            _ => out_count += 1,
+                        }
+                    }
+                }
+            }
+        }
+        let status = if !std::path::Path::new(&rule.app_path).exists() {
+            "uninstalled"
+        } else if running {
+            "active"
+        } else {
+            "idle"
+        };
+        let verdict = store.vt_get_by_path(&rule.app_path).ok().flatten().map(
+            |(_, verdict, positives, total, _)| VtVerdict {
+                verdict,
+                positives,
+                total,
+            },
+        );
+        out.push(FirewallActivity {
+            app_path: rule.app_path.clone(),
+            blocked: rule.blocked,
+            sparkline,
+            in_count,
+            out_count,
+            status,
+            verdict,
+        });
+    }
+    Ok(out)
+}
+
+/// Remove rules whose executables no longer exist on disk (the
+/// "uninstalled apps" half of GlassWire's rule cleanup). Applies the empty
+/// slots through the elevated helper once (one UAC prompt).
+#[tauri::command]
+pub fn firewall_cleanup(app: AppHandle, state: State<AppState>) -> Result<FirewallStatus, String> {
+    let removed: Vec<String> = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        store
+            .firewall_rules()
+            .map_err(|e| format!("read rules: {e}"))?
+            .into_iter()
+            .filter(|r| !std::path::Path::new(&r.app_path).exists())
+            .map(|r| r.app_path)
+            .collect()
+    };
+    if removed.is_empty() {
+        return Ok(build_status(&state));
+    }
+    {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        for path in &removed {
+            let _ = store.remove_firewall_rule(path);
+        }
+        let blocked_paths = store
+            .firewall_blocked_paths()
+            .map_err(|e| format!("read rules: {e}"))?;
+        let rules_path = data_dir(&state).join("firewall-rules.json");
+        RuleFile::from_paths(&blocked_paths)
+            .save(&rules_path)
+            .map_err(|e| format!("write rules file: {e}"))?;
+    }
+
+    let helper = helper_path();
+    if !helper.exists() {
+        return Err("dimcontrol-firewall-helper.exe not found".into());
+    }
+    let rules_path = data_dir(&state).join("firewall-rules.json");
+    match run_elevated(&helper, &rules_path) {
+        Ok(0) => {
+            update_blocked_set(&state);
+            let count = removed.len();
+            let names: Vec<String> = removed
+                .iter()
+                .map(|p| p.rsplit(['\\', '/']).next().unwrap_or(p).to_string())
+                .collect();
+            let mut ev = AlertEvent {
+                id: 0,
+                timestamp_ms: now_ms(),
+                kind: AlertKind::Firewall,
+                severity: Severity::Info,
+                title: "Firewall rules cleaned up".into(),
+                message: format!(
+                    "Removed {count} rule(s) for uninstalled apps: {}.",
+                    names.join(", ")
+                ),
+                acknowledged: false,
+                app_path: None,
+            };
+            if let Ok(guard) = state.store.lock() {
+                if let Ok(id) = guard.insert_event(&ev) {
+                    ev.id = id;
+                }
+            }
+            let _ = app.emit("alert", &ev);
+            Ok(build_status(&state))
+        }
+        Ok(2) => Err("Administrator approval was declined — rules kept".into()),
+        Ok(code) => {
+            let detail = read_result_error(&rules_path)
+                .unwrap_or_else(|| format!("helper exited with code {code}"));
+            Err(format!("firewall apply failed: {detail}"))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Set (or clear) a block rule for one executable and apply it live through
 /// the elevated helper (UAC prompt). The store change is reverted if the
 /// helper fails, keeping stored state == live state.

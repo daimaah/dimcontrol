@@ -26,6 +26,10 @@ pub enum AlertKind {
     Rdp,
     /// The default gateway's MAC address changed — possible ARP spoofing.
     ArpSpoof,
+    /// The machine-wide data plan quota was reached for the period.
+    DataPlan,
+    /// A VirusTotal lookup flagged an executable (opt-in, hash-only).
+    VirusTotal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

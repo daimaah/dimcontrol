@@ -250,6 +250,33 @@ pub fn metrics_catalog() -> &'static [MetricDef] {
     dc_core::METRICS
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VtStatus {
+    pub key_set: bool,
+    pub auto_scan: bool,
+    pub cached: u64,
+}
+
+#[tauri::command]
+pub fn vt_status(state: State<AppState>) -> VtStatus {
+    let (key_set, auto_scan) = state
+        .settings
+        .read()
+        .map(|s| (!s.virustotal.api_key.is_empty(), s.virustotal.auto_scan))
+        .unwrap_or((false, false));
+    let cached = state
+        .store
+        .lock()
+        .map(|g| g.vt_count().unwrap_or(0))
+        .unwrap_or(0);
+    VtStatus {
+        key_set,
+        auto_scan,
+        cached,
+    }
+}
+
 #[tauri::command]
 pub fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
     AppInfo {

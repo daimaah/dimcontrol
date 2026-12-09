@@ -86,6 +86,9 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
     let (batch_tx, batch_rx) = mpsc::channel::<Vec<MinuteRow>>(64);
     let (app_tx, app_rx) = mpsc::channel::<Vec<AppTrafficRow>>(64);
     let (version_tx, version_rx) = mpsc::channel::<Vec<(String, String)>>(64);
+    // Machine-wide exact LAN bytes for the current data-plan period,
+    // maintained by the scope poller (see monitor.rs).
+    let lan_bytes: crate::monitor::LanBytesCell = Arc::new(Mutex::new(0));
 
     tauri::async_runtime::spawn(
         dc_collect::Sampler::new(
@@ -119,13 +122,33 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
     {
         let app_tx = app_tx.clone();
         let tick_rx = tick_rx.clone();
-        tauri::async_runtime::spawn(scope_traffic_poller(app_tx, tick_rx));
+        let settings2 = settings.clone();
+        let lan_bytes = lan_bytes.clone();
+        tauri::async_runtime::spawn(scope_traffic_poller(app_tx, tick_rx, settings2, lan_bytes));
     }
     {
         let handle = app.clone();
         let tick_rx = tick_rx.clone();
         let store = store.clone();
         tauri::async_runtime::spawn(forwarder(handle, tick_rx, alert_rx, store));
+    }
+    {
+        let handle = app.clone();
+        let tick_rx = tick_rx.clone();
+        let settings2 = settings.clone();
+        let lan_bytes = lan_bytes.clone();
+        crate::monitor::spawn_data_plan(handle, settings2, tick_rx, lan_bytes);
+    }
+    {
+        let handle = app.clone();
+        let tick_rx = tick_rx.clone();
+        let settings2 = settings.clone();
+        crate::monitor::spawn_vt(handle, settings2, tick_rx);
+    }
+    {
+        let store2 = store.clone();
+        let tick_rx = tick_rx.clone();
+        crate::monitor::spawn_rule_activity(store2, tick_rx);
     }
 
     Ok(AppState {
@@ -185,6 +208,8 @@ const SCOPE_POLL_MS: u64 = 15_000;
 async fn scope_traffic_poller(
     app_tx: mpsc::Sender<Vec<AppTrafficRow>>,
     tick_rx: watch::Receiver<Arc<Tick>>,
+    settings: Arc<RwLock<Settings>>,
+    lan_bytes: crate::monitor::LanBytesCell,
 ) {
     use crate::traffic::read_snapshot;
 
@@ -193,6 +218,8 @@ async fn scope_traffic_poller(
     // (app basename, scope) → bytes accumulated in the current minute.
     let mut accum: HashMap<(String, TrafficScope), u64> = HashMap::new();
     let mut current_minute = 0i64;
+    // Period the lan_bytes cell belongs to; rollover zeroes it.
+    let mut lan_period_start = 0i64;
 
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(SCOPE_POLL_MS)).await;
@@ -213,9 +240,22 @@ async fn scope_traffic_poller(
             prev = None;
         }
 
-        let now_minute = now_ms() / 60_000;
+        let now = now_ms();
+        let now_minute = now / 60_000;
         if current_minute == 0 {
             current_minute = now_minute;
+        }
+        // Reset the Data Plan's LAN cell at period rollover.
+        let period = settings
+            .read()
+            .map(|s| s.data_plan.period)
+            .unwrap_or(dc_core::DataPlanPeriod::Month);
+        let period_start = dc_core::period_start_ms(now, period);
+        if period_start != lan_period_start {
+            lan_period_start = period_start;
+            if let Ok(mut cell) = lan_bytes.lock() {
+                *cell = 0;
+            }
         }
 
         if let Some(prev_snap) = &prev {
@@ -262,18 +302,30 @@ async fn scope_traffic_poller(
         }
         prev = Some(snap);
 
-        // Minute roll: flush the accumulated exact rows.
+        // Minute roll: flush the accumulated exact rows and credit the
+        // Data Plan's exclude-LAN cell with this minute's LAN-side bytes.
         if now_minute != current_minute {
             if !accum.is_empty() {
+                let mut lan_flushed: u64 = 0;
                 let rows: Vec<AppTrafficRow> = accum
                     .drain()
-                    .map(|((app, scope), bytes)| AppTrafficRow {
-                        ts_minute: current_minute,
-                        app,
-                        bytes,
-                        scope,
+                    .map(|((app, scope), bytes)| {
+                        if scope == TrafficScope::Lan {
+                            lan_flushed += bytes;
+                        }
+                        AppTrafficRow {
+                            ts_minute: current_minute,
+                            app,
+                            bytes,
+                            scope,
+                        }
                     })
                     .collect();
+                if lan_flushed > 0 {
+                    if let Ok(mut cell) = lan_bytes.lock() {
+                        *cell = cell.saturating_add(lan_flushed);
+                    }
+                }
                 let _ = app_tx.send(rows).await;
             }
             current_minute = now_minute;

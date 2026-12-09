@@ -16,6 +16,10 @@ pub struct FirewallRule {
     pub blocked: bool,
     /// Epoch ms when the rule was created/last changed.
     pub updated_ms: i64,
+    /// Epoch ms when the executable was last observed running (0 = never
+    /// since activity tracking exists) — the rule-cleanup signal.
+    #[serde(default)]
+    pub last_active_ms: i64,
 }
 
 /// Payload handed to the elevated helper: the complete desired set of
