@@ -98,8 +98,14 @@ auto-scan, bandwidth hog/quota alerts. The ordered parity plan:
       (firewall profiles deferred to week 4 — needs a default-deny posture
       design), and the machine-wide Data Plan quota (Day/Week/Month period,
       optional exclude-LAN via the ETW session's exact split).
-- [ ] **Week 4 — ship**: installer + GitHub release, snooze notifications,
-      event shields on the history graph, Windows Event Log export.
+- [x] **Week 4 — ship**: installer (NSIS via `npm run tauri build`) +
+      GitHub release, notification snooze (tray 1h/8h/24h — desktop toasts
+      only, events keep flowing), alert shields on the History graph
+      (severity-colored markers at event times), Windows Event Log export
+      (Application log "DimControl" source; message-formatting entry
+      registered through one UAC prompt via the helper), and firewall
+      profiles (named blocked-set snapshots, apply = replace + one-UAC
+      reconcile).
 
 ## Earlier GlassWire-inspired work (done)
 

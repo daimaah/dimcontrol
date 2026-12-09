@@ -373,7 +373,7 @@ pub(crate) async fn run_scan(
     // New-device alerts go through the same persist + emit + toast path as
     // sampler alerts.
     for ev in new_events {
-        let ev = persist_event(state.store.clone(), ev).await;
+        let ev = persist_event(app, state.store.clone(), ev).await;
         let _ = app.emit("alert", &ev);
         toast(app, &ev);
     }
@@ -430,7 +430,7 @@ pub(crate) async fn run_scan(
             }
         }
         for ev in spoof_events {
-            let ev = persist_event(state.store.clone(), ev).await;
+            let ev = persist_event(app, state.store.clone(), ev).await;
             let _ = app.emit("alert", &ev);
             toast(app, &ev);
         }

@@ -160,6 +160,9 @@ pub struct AlertSettings {
     pub dns_changes: bool,
     /// Alert on established Remote Desktop (port 3389) sessions.
     pub rdp_detection: bool,
+    /// Mirror every alert into the classic Windows Event Log (Application,
+    /// "DimControl" source) — GlassWire's "send to Windows Event Log".
+    pub wel_export: bool,
 }
 
 impl Default for AlertSettings {
@@ -181,6 +184,7 @@ impl Default for AlertSettings {
             proxy_changes: true,
             dns_changes: true,
             rdp_detection: true,
+            wel_export: false,
         }
     }
 }

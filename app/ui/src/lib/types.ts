@@ -202,6 +202,8 @@ export interface AlertSettings {
   dnsChanges: boolean;
   /** Inbound Remote Desktop session detection. */
   rdpDetection: boolean;
+  /** Mirror every alert into the Windows Event Log (Application). */
+  welExport: boolean;
 }
 
 export interface Settings {

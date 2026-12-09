@@ -11,6 +11,24 @@
   let isError = $state(false);
   let whitelist = $state<WhitelistEntry[]>([]);
   let seeding = $state(false);
+  let welRegistering = $state(false);
+  let wel = $state<{ registered: boolean }>({ registered: false });
+
+  async function registerWel(): Promise<void> {
+    welRegistering = true;
+    try {
+      await cmd("wel_register_source");
+      wel = { registered: true };
+      message = "Event source registered — Event Viewer can now render the entries.";
+      isError = false;
+    } catch (e) {
+      message = String(e);
+      isError = true;
+    } finally {
+      welRegistering = false;
+      setTimeout(() => (message = ""), 5000);
+    }
+  }
 
   $effect(() => {
     // $state proxies cannot pass through structuredClone — JSON-clone instead.
@@ -24,6 +42,9 @@
   }
   onMount(() => {
     loadWhitelist();
+    cmd<{ sourceRegistered: boolean }>("wel_status")
+      .then((s) => (wel = { registered: s.sourceRegistered }))
+      .catch(() => {});
   });
 
   async function removeWhitelistEntry(path: string): Promise<void> {
@@ -336,6 +357,28 @@
           </div>
         </div>
         <input type="checkbox" bind:checked={draft.alerts.rdpDetection} />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Windows Event Log export</div>
+          <div class="setting-desc">
+            Mirror every alert into the classic Windows Event Log
+            (Application, source "DimControl") for SIEM tooling. Use the
+            button below once to register the source (one UAC prompt) so
+            Event Viewer renders the entries verbatim.
+          </div>
+        </div>
+        <div class="flex-row" style="gap: 10px; align-items: center">
+          <button
+            class="btn sm"
+            title="Register the 'DimControl' event source via the elevated helper (one UAC prompt)"
+            onclick={registerWel}
+            disabled={welRegistering}
+          >
+            {welRegistering ? "Registering…" : wel.registered ? "Re-register source" : "Register source"}
+          </button>
+          <input type="checkbox" bind:checked={draft.alerts.welExport} />
+        </div>
       </div>
       <div class="setting-row">
         <div>

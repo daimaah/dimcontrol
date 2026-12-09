@@ -2,8 +2,8 @@
   import uPlot from "uplot";
   import "uplot/dist/uPlot.min.css";
   import { cmd } from "../lib/bridge";
-  import { fmtBytes, fmtBps, resolveColor, withAlpha } from "../lib/format";
-  import type { MetricDef, SeriesResponse } from "../lib/types";
+  import { fmtBytes, fmtBps, resolveColor, withAlpha, severityColor } from "../lib/format";
+  import type { AlertEvent, MetricDef, SeriesResponse } from "../lib/types";
   import EmptyState from "../components/EmptyState.svelte";
 
   let { metrics }: { metrics: MetricDef[] } = $props();
@@ -16,6 +16,12 @@
   let loading = $state(false);
   let error = $state("");
   let zoomed = $state(false);
+  /** Alert shields overlay on the chart (GlassWire-style event markers). */
+  let showEvents = $state(true);
+  let events = $state<AlertEvent[]>([]);
+  // Plain (non-reactive) mirror the canvas draw hook reads — mutating a
+  // $state from inside a canvas callback would fight the reactivity system.
+  let shieldEvents: AlertEvent[] = [];
 
   let container: HTMLDivElement | null = $state(null);
   let miniBox: HTMLDivElement | null = $state(null);
@@ -103,6 +109,16 @@
       series = main;
       seriesB = compare ? second : null;
       zoomed = false;
+      if (showEvents) {
+        const ranged = await cmd<AlertEvent[]>("events_range", {
+          fromMs: to - rangeMs,
+          toMs: to,
+          limit: 2000,
+        }).catch(() => [] as AlertEvent[]);
+        events = ranged;
+      } else {
+        events = [];
+      }
     } catch (e) {
       error = String(e);
       series = null;
@@ -113,8 +129,35 @@
   }
 
   $effect(() => {
+    shieldEvents = events;
+    plot?.redraw(false, true);
+  });
+
+  /** Paint alert shields above the data (GlassWire's event markers). */
+  function drawShields(u: uPlot): void {
+    if (shieldEvents.length === 0 || u.data[0].length === 0) return;
+    const min = u.data[0][0];
+    const max = u.data[0][u.data[0].length - 1];
+    const ctx = u.ctx;
+    const top = u.bbox.top + 9;
+    for (const ev of shieldEvents) {
+      if (ev.timestampMs < min || ev.timestampMs > max) continue;
+      const x = u.valToPos(ev.timestampMs, "x", true);
+      if (x < u.bbox.left + 3 || x > u.bbox.left + u.bbox.width - 3) continue;
+      ctx.beginPath();
+      ctx.arc(x, top, 3, 0, Math.PI * 2);
+      ctx.fillStyle = severityColor(ev.severity);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+
+  $effect(() => {
     void metric;
     void rangeMs;
+    void showEvents;
     load();
     // Auto-refresh short ranges while not zoomed into a sub-window.
     if (rangeMs <= 24 * 3_600_000 && !zoomed) {
@@ -218,6 +261,7 @@
       height: 360,
       cursor: { x: true, y: false, points: { show: true } },
       legend: { show: false },
+      hooks: { draw: [drawShields] },
       scales: { x: { time: true } },
       axes: [
         {
@@ -331,6 +375,14 @@
       >
     {/each}
   </div>
+  <button
+    class="btn"
+    class:primary={showEvents}
+    title="Mark alerts (new connections, security monitors, devices…) on the graph"
+    onclick={() => (showEvents = !showEvents)}
+  >
+    Alerts {showEvents ? "on" : "off"}
+  </button>
   <span class="spacer"></span>
   {#if zoomed}
     <button class="btn" onclick={resetZoom}>Reset zoom</button>

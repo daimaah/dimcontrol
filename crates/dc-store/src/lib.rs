@@ -91,6 +91,16 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS firewall_profiles (
+    profile    TEXT NOT NULL,
+    app_path   TEXT NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (profile, app_path)
+);
+CREATE TABLE IF NOT EXISTS firewall_profile_names (
+    profile   TEXT PRIMARY KEY,
+    saved_ms  INTEGER NOT NULL
+);
 ";
 
 pub struct Store {
@@ -451,6 +461,75 @@ impl Store {
         rows.collect()
     }
 
+    /// Snapshot the current blocked-set into a named profile (replaces any
+    /// previous snapshot with that name; an empty snapshot is legitimate —
+    /// applying it clears all rules).
+    pub fn firewall_profile_save(
+        &self,
+        name: &str,
+        blocked_paths: &[String],
+        now_ms: i64,
+    ) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM firewall_profiles WHERE profile = ?1",
+            params![name],
+        )?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO firewall_profiles (profile, app_path, updated_ms)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for path in blocked_paths {
+                stmt.execute(params![name, path, now_ms])?;
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO firewall_profile_names (profile, saved_ms) VALUES (?1, ?2)",
+            params![name, now_ms],
+        )?;
+        tx.commit()
+    }
+
+    /// Named profiles: (name, rule count, last saved).
+    pub fn firewall_profiles(&self) -> rusqlite::Result<Vec<(String, u32, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT n.profile, (SELECT COUNT(*) FROM firewall_profiles r WHERE r.profile = n.profile), n.saved_ms
+             FROM firewall_profile_names n ORDER BY n.saved_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u32,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        rows.collect()
+    }
+
+    /// One profile's blocked paths (the desired set when applied).
+    pub fn firewall_profile_get(&self, name: &str) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app_path FROM firewall_profiles WHERE profile = ?1 ORDER BY app_path",
+        )?;
+        let rows = stmt.query_map(params![name], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    pub fn firewall_profile_delete(&self, name: &str) -> rusqlite::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM firewall_profiles WHERE profile = ?1",
+            params![name],
+        )?;
+        let names = tx.execute(
+            "DELETE FROM firewall_profile_names WHERE profile = ?1",
+            params![name],
+        )?;
+        tx.commit()?;
+        Ok(names)
+    }
+
     /// Insert or update the pinning rule for one executable.
     pub fn set_priority_rule(
         &self,
@@ -681,6 +760,33 @@ impl Store {
             let kind = kind_from_str(&row.get::<_, String>(0)?);
             let count = row.get::<_, i64>(1)? as u64;
             Ok((kind, count))
+        })?;
+        rows.collect()
+    }
+
+    /// Events inside an epoch-ms range, oldest first — the history graph's
+    /// alert shields. Capped so a huge range can't flood the IPC channel.
+    pub fn events_range(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        limit: u32,
+    ) -> rusqlite::Result<Vec<AlertEvent>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, ts, kind, severity, title, message, ack, app_path FROM events
+             WHERE ts BETWEEN ?1 AND ?2 ORDER BY ts ASC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![from_ms, to_ms, limit.clamp(1, 2000)], |row| {
+            Ok(AlertEvent {
+                id: row.get::<_, i64>(0)? as u64,
+                timestamp_ms: row.get(1)?,
+                kind: kind_from_str(&row.get::<_, String>(2)?),
+                severity: sev_from_str(&row.get::<_, String>(3)?),
+                title: row.get(4)?,
+                message: row.get(5)?,
+                acknowledged: row.get::<_, i64>(6)? != 0,
+                app_path: row.get(7)?,
+            })
         })?;
         rows.collect()
     }
@@ -1220,6 +1326,50 @@ mod tests {
         assert_eq!(digest.len(), 2);
         assert!(digest.contains(&(AlertKind::Firewall, 2)));
         assert!(digest.contains(&(AlertKind::NewDevice, 3)));
+
+        // Range query (history shields): inclusive bounds, oldest first.
+        let ranged = s.events_range(500, 900, 100).unwrap();
+        assert_eq!(ranged.len(), 4);
+        assert!(ranged
+            .windows(2)
+            .all(|w| w[0].timestamp_ms <= w[1].timestamp_ms));
+        assert_eq!(
+            s.events_range(600, 700, 100).unwrap().len(),
+            2,
+            "bounds are inclusive"
+        );
+        // The cap applies.
+        assert_eq!(s.events_range(0, 9999, 2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn firewall_profiles_save_list_apply_delete() {
+        let s = store();
+        s.set_firewall_rule(r"C:\a\one.exe", true, 100).unwrap();
+        s.set_firewall_rule(r"C:\b\two.exe", true, 100).unwrap();
+        s.set_firewall_rule(r"C:\c\three.exe", true, 100).unwrap();
+
+        s.firewall_profile_save("strict", &s.firewall_blocked_paths().unwrap(), 500)
+            .unwrap();
+        // Re-saving replaces the snapshot, not appends.
+        s.firewall_profile_save("strict", &[r"C:\a\one.exe".to_string()], 600)
+            .unwrap();
+        let profiles = s.firewall_profiles().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].0, "strict");
+        assert_eq!(profiles[0].1, 1, "re-save replaces the snapshot");
+        assert_eq!(profiles[0].2, 600);
+
+        assert_eq!(
+            s.firewall_profile_get("strict").unwrap(),
+            vec![r"C:\a\one.exe".to_string()]
+        );
+        s.firewall_profile_save("empty", &[], 700).unwrap();
+        assert_eq!(s.firewall_profiles().unwrap().len(), 2);
+        assert!(s.firewall_profile_get("empty").unwrap().is_empty());
+
+        assert_eq!(s.firewall_profile_delete("strict").unwrap(), 1);
+        assert_eq!(s.firewall_profiles().unwrap().len(), 1);
     }
 
     #[test]

@@ -396,7 +396,7 @@ async fn forwarder(
                 update_tray_tooltip(&app, &tick.snapshot);
             }
             Some(ev) = async { alert_rx.recv().await } => {
-                let ev = persist_event(store.clone(), ev).await;
+                let ev = persist_event(&app, store.clone(), ev).await;
                 let _ = app.emit("alert", &ev);
                 toast(&app, &ev);
             }
@@ -405,7 +405,20 @@ async fn forwarder(
     }
 }
 
-pub(crate) async fn persist_event(store: Arc<Mutex<Store>>, mut ev: AlertEvent) -> AlertEvent {
+pub(crate) async fn persist_event(
+    app: &AppHandle,
+    store: Arc<Mutex<Store>>,
+    mut ev: AlertEvent,
+) -> AlertEvent {
+    let wel_on = app
+        .try_state::<AppState>()
+        .map(|s| {
+            s.settings
+                .read()
+                .map(|st| st.alerts.wel_export)
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
     let ev_ref = ev.clone();
     let id = tauri::async_runtime::spawn_blocking(move || {
         let guard = store.lock().ok()?;
@@ -425,17 +438,45 @@ pub(crate) async fn persist_event(store: Arc<Mutex<Store>>, mut ev: AlertEvent) 
     if let Some(id) = id {
         ev.id = id;
     }
+    if wel_on {
+        // Best-effort mirror; never blocks or fails the alert path.
+        let sev = ev.severity;
+        let (title, message) = (ev.title.clone(), ev.message.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::wel::write_alert(sev, &title, &message);
+        });
+    }
     ev
 }
 
 pub(crate) fn toast(app: &AppHandle, ev: &AlertEvent) {
     use tauri_plugin_notification::NotificationExt;
+    // Snooze suppresses desktop notifications only — events keep being
+    // recorded, emitted to the UI, and persisted.
+    if snoozed_until(app) > now_ms() {
+        return;
+    }
     let _ = app
         .notification()
         .builder()
         .title(format!("DimControl — {}", ev.title))
         .body(&ev.message)
         .show();
+}
+
+/// The snoozed-until epoch ms (0 = not snoozed), read from the store's meta
+/// table so a snooze survives restarts.
+pub(crate) fn snoozed_until(app: &AppHandle) -> i64 {
+    app.try_state::<AppState>()
+        .and_then(|state| {
+            state
+                .store
+                .lock()
+                .ok()
+                .and_then(|g| g.meta_get("snoozed_until_ms").ok().flatten())
+        })
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0)
 }
 
 fn update_tray_tooltip(app: &AppHandle, snap: &dc_core::Snapshot) {

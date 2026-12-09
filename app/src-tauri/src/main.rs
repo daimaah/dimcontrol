@@ -12,6 +12,7 @@ mod startup;
 mod state;
 mod traffic;
 mod tray;
+mod wel;
 
 use tauri::{Manager, WindowEvent};
 
@@ -51,7 +52,16 @@ fn main() {
             firewall::firewall_remove_rule,
             firewall::firewall_activity,
             firewall::firewall_cleanup,
+            firewall::firewall_profiles,
+            firewall::firewall_profile_save,
+            firewall::firewall_profile_apply,
+            firewall::firewall_profile_delete,
             commands::vt_status,
+            commands::snooze_status,
+            commands::snooze_set,
+            commands::events_range,
+            commands::wel_status,
+            commands::wel_register_source,
             priority::set_process_priority,
             priority::priority_rules,
             priority::set_priority_rule,

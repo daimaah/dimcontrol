@@ -43,6 +43,7 @@ const mockSettings: Settings = {
     proxyChanges: true,
     dnsChanges: true,
     rdpDetection: true,
+    welExport: false,
   },
   lan: {
     enabled: true,

@@ -26,7 +26,7 @@ pub type LanBytesCell = Arc<Mutex<u64>>;
 
 /// Fire one alert through the standard path.
 async fn raise(app: &AppHandle, ev: AlertEvent) {
-    let ev = persist_event(app.state::<AppState>().store.clone(), ev).await;
+    let ev = persist_event(app, app.state::<AppState>().store.clone(), ev).await;
     let _ = app.emit("alert", &ev);
     toast(app, &ev);
 }

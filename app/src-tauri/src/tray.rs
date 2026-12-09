@@ -1,6 +1,6 @@
 //! System tray icon, menu, and live tooltip.
 
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Wry};
 
@@ -13,10 +13,20 @@ pub fn create(app: &App<Wry>) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show DimControl", true, None::<&str>)?;
     let pause =
         CheckMenuItem::with_id(app, "pause", "Pause monitoring", true, false, None::<&str>)?;
+    // Snooze suppresses desktop notifications only (events keep flowing).
+    let snooze_menu = Submenu::with_id(app, "snooze", "Snooze notifications", true)?;
+    let snooze_1h = MenuItem::with_id(app, "snooze-1h", "1 hour", true, None::<&str>)?;
+    let snooze_8h = MenuItem::with_id(app, "snooze-8h", "8 hours", true, None::<&str>)?;
+    let snooze_24h = MenuItem::with_id(app, "snooze-24h", "24 hours", true, None::<&str>)?;
+    let snooze_off = MenuItem::with_id(app, "snooze-off", "Turn snooze off", true, None::<&str>)?;
+    snooze_menu.append_items(&[&snooze_1h, &snooze_8h, &snooze_24h, &snooze_off])?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit DimControl", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &sep1, &pause.clone(), &sep2, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &sep1, &pause.clone(), &snooze_menu, &sep2, &quit],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -29,6 +39,10 @@ pub fn create(app: &App<Wry>) -> tauri::Result<()> {
                 let now = !state.paused.load(std::sync::atomic::Ordering::Relaxed);
                 commands::set_paused(app, now);
             }
+            "snooze-1h" => apply_snooze(app, 1.0),
+            "snooze-8h" => apply_snooze(app, 8.0),
+            "snooze-24h" => apply_snooze(app, 24.0),
+            "snooze-off" => apply_snooze(app, 0.0),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -55,4 +69,10 @@ pub fn create(app: &App<Wry>) -> tauri::Result<()> {
     }
 
     Ok(())
+}
+
+fn apply_snooze(app: &AppHandle<Wry>, hours: f64) {
+    let state = app.state::<AppState>();
+    let hours = if hours > 0.0 { Some(hours) } else { None };
+    commands::snooze_set(app.clone(), state, hours);
 }

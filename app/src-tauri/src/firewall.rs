@@ -504,6 +504,221 @@ fn read_result_error(rules_path: &std::path::Path) -> Option<String> {
     v.get("error")?.as_str().map(|s| s.to_string())
 }
 
+/// Public wrapper for the waiting helper elevation — used by the WEL
+/// source-registration command (a fixed, argument-free helper mode).
+pub fn run_elevated_pub(helper: &std::path::Path, args: &str) -> Result<u32, String> {
+    run_elevated_args(helper, args)
+}
+
+/// run_elevated with explicit helper arguments (no rules path involved).
+fn run_elevated_args(helper: &std::path::Path, args: &str) -> Result<u32, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+
+    let file_w = wide0(&helper.to_string_lossy());
+    let verb_w = wide0("runas");
+    let params_w = wide0(args);
+
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb_w.as_ptr()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: PCWSTR(params_w.as_ptr()),
+        nShow: 0, // SW_HIDE
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut sei).map_err(|e| {
+            let hr = e.code().0 as u32;
+            if hr & 0xFFFF == 122 {
+                "Administrator approval was declined".to_string()
+            } else {
+                format!("elevation failed: {e}")
+            }
+        })?;
+        if sei.hProcess.is_invalid() {
+            return Err("elevation produced no process handle".into());
+        }
+        WaitForSingleObject(sei.hProcess, 240_000);
+        let mut code = 0u32;
+        GetExitCodeProcess(sei.hProcess, &mut code)
+            .map_err(|e| format!("read helper exit code: {e}"))?;
+        Ok(code)
+    }
+}
+
+/// One named rule snapshot (GlassWire-style firewall profile).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallProfile {
+    pub name: String,
+    pub rules: u32,
+    pub saved_ms: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallProfilesChanged {
+    pub profiles: Vec<FirewallProfile>,
+    pub status: FirewallStatus,
+}
+
+fn list_profiles(store: &std::sync::MutexGuard<'_, dc_store::Store>) -> Vec<FirewallProfile> {
+    store
+        .firewall_profiles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, rules, saved_ms)| FirewallProfile {
+            name,
+            rules,
+            saved_ms,
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn firewall_profiles(state: State<AppState>) -> Vec<FirewallProfile> {
+    state
+        .store
+        .lock()
+        .map(|g| list_profiles(&g))
+        .unwrap_or_default()
+}
+
+/// Snapshot the current blocked-set into a named profile.
+#[tauri::command]
+pub fn firewall_profile_save(
+    state: State<AppState>,
+    name: String,
+) -> Result<FirewallProfilesChanged, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("profile name is empty".into());
+    }
+    if name.len() > 64 {
+        return Err("profile name too long (max 64)".into());
+    }
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "history store unavailable".to_string())?;
+    let blocked = store
+        .firewall_blocked_paths()
+        .map_err(|e| format!("read rules: {e}"))?;
+    store
+        .firewall_profile_save(&name, &blocked, now_ms())
+        .map_err(|e| format!("save profile: {e}"))?;
+    Ok(FirewallProfilesChanged {
+        profiles: list_profiles(&store),
+        status: build_status(&state),
+    })
+}
+
+/// Apply a named profile: the profile's blocked-set REPLACES the current
+/// rules (removals + additions reconciled through one UAC elevation).
+#[tauri::command]
+pub fn firewall_profile_apply(
+    app: AppHandle,
+    state: State<AppState>,
+    name: String,
+) -> Result<FirewallProfilesChanged, String> {
+    let desired = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        store
+            .firewall_profile_get(&name)
+            .map_err(|e| format!("read profile: {e}"))?
+    };
+    {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        let current: Vec<String> = store
+            .firewall_rules()
+            .map_err(|e| format!("read rules: {e}"))?
+            .into_iter()
+            .map(|r| r.app_path)
+            .collect();
+        for gone in current.iter().filter(|p| !desired.contains(p)) {
+            let _ = store.remove_firewall_rule(gone);
+        }
+        for path in &desired {
+            store
+                .set_firewall_rule(path, true, now_ms())
+                .map_err(|e| format!("write rule: {e}"))?;
+        }
+        let blocked_paths = store
+            .firewall_blocked_paths()
+            .map_err(|e| format!("read rules: {e}"))?;
+        let rules_path = data_dir(&state).join("firewall-rules.json");
+        RuleFile::from_paths(&blocked_paths)
+            .save(&rules_path)
+            .map_err(|e| format!("write rules file: {e}"))?;
+    }
+
+    let helper = helper_path();
+    if !helper.exists() {
+        return Err("dimcontrol-firewall-helper.exe not found".into());
+    }
+    let rules_path = data_dir(&state).join("firewall-rules.json");
+    match run_elevated(&helper, &rules_path) {
+        Ok(0) => {
+            update_blocked_set(&state);
+            let count = desired.len();
+            let mut ev = AlertEvent {
+                id: 0,
+                timestamp_ms: now_ms(),
+                kind: AlertKind::Firewall,
+                severity: Severity::Info,
+                title: "Firewall profile applied".into(),
+                message: format!("Profile \"{name}\" applied — {count} blocked app(s) now active."),
+                acknowledged: false,
+                app_path: None,
+            };
+            if let Ok(guard) = state.store.lock() {
+                if let Ok(id) = guard.insert_event(&ev) {
+                    ev.id = id;
+                }
+                let profiles = list_profiles(&guard);
+                let status = build_status(&state);
+                let _ = app.emit("alert", &ev);
+                return Ok(FirewallProfilesChanged { profiles, status });
+            }
+            Ok(FirewallProfilesChanged {
+                profiles: Vec::new(),
+                status: build_status(&state),
+            })
+        }
+        Ok(2) => Err("Administrator approval was declined — rules unchanged".into()),
+        Ok(code) => {
+            let detail = read_result_error(&rules_path)
+                .unwrap_or_else(|| format!("helper exited with code {code}"));
+            Err(format!("firewall apply failed: {detail}"))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+pub fn firewall_profile_delete(
+    state: State<AppState>,
+    name: String,
+) -> Result<Vec<FirewallProfile>, String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "history store unavailable".to_string())?;
+    store
+        .firewall_profile_delete(&name)
+        .map_err(|e| format!("delete profile: {e}"))?;
+    Ok(list_profiles(&store))
+}
+
 /// Launches the helper via a `runas` shell elevation (UAC prompt), waits for
 /// it to finish, and returns its exit code.
 fn run_elevated(helper: &std::path::Path, rules_path: &std::path::Path) -> Result<u32, String> {

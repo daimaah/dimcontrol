@@ -110,9 +110,11 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 | Device fingerprinting (DHCP/SNMP/mDNS/SSDP) | mDNS + SSDP (friendly names, local-net multicast only); DHCP/SNMP future | Partial |
 | Auto-scan + interval | LAN settings | **Done** |
 | Hardware Resources (CPU per app) | Processes page (live) | Partial |
-| Snooze notifications 24 h | pause monitoring (full pause) | Partial |
+| Snooze notifications 24 h | tray snooze 1h/8h/24h (toasts only; monitoring continues) | **Done** |
+| Alert shields on the graph | History chart severity dots at event times | **Done** |
+| Send alerts to Windows Event Log | Application/"DimControl" source + helper-registered formatting | **Done** |
+| Firewall profiles | named blocked-set snapshots with one-UAC apply | **Done** |
 | Remote access / mobile / mini viewer / themes | Phase 3 / future | Out of parity scope |
-| Send alerts to Windows Event Log | — | Gap (small) |
 
 ## Parity plan (ordered, ~4 weeks)
 
@@ -160,10 +162,19 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 10. Firewall profiles + rule cleanup + per-app sparklines/in-out counts.
 11. Data Plan: machine-wide quota (period + traffic type + exclude LAN).
 
-**Week 4 — ship**
-12. Installer + GitHub release/tag (`npm run tauri build`) — already queued.
-13. Snooze notifications, event shields on the History graph, misc polish
-    (Windows Event Log export as a bonus).
+**Week 4 — ship** — shipped
+12. ✅ Installer (NSIS via the Tauri bundler) + GitHub release/tag.
+13. ✅ Snooze notifications (tray 1h/8h/24h/off — desktop toasts only;
+    events keep being recorded, emitted and persisted; state survives
+    restarts via the meta table). ✅ Alert shields on the History graph
+    (severity-colored dots at event times, toggleable, events_range
+    query). ✅ Windows Event Log export (Application/"DimControl" source,
+    severity-mapped; message-formatting entry registered through one UAC
+    prompt via the helper's --register-event-source mode so Event Viewer
+    renders entries verbatim). ✅ Firewall profiles (named blocked-set
+    snapshots in firewall_profiles(+names) tables, save/apply/delete;
+    apply replaces the current rules and reconciles through one UAC
+    elevation).
 
 Temp driver stays LAST (user-ordered), beyond the parity window.
 Remote access/mobile remain Phase 3 (different product axis).

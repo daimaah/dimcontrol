@@ -38,6 +38,13 @@ fn main() {
         std::process::exit(traffic_session::run_traffic_session());
     }
 
+    // Event-log source registration: `--register-event-source` (no
+    // arguments, nothing user-supplied). Writes the HKLM message-formatting
+    // entry so Event Viewer renders DimControl's WEL export verbatim.
+    if args.len() == 2 && args[1] == "--register-event-source" {
+        std::process::exit(register_event_source());
+    }
+
     // Validate the argument path BEFORE any I/O derives from it. On invalid
     // args there is no trusted path to write to — stderr is invisible in a
     // hidden window, so report via exit code 3 only.
@@ -155,6 +162,36 @@ fn run(paths: &HelperPaths) -> Result<(), ApplyError> {
         let _ = std::fs::write(&paths.status, json);
     }
     Ok(())
+}
+
+/// Register the "DimControl" Application-log source so Event Viewer renders
+/// our WEL-export events verbatim (EventMessageFile → .NET's
+/// EventLogMessages.dll, whose messages are plain "%1" templates).
+/// Returns the process exit code; nothing user-supplied is involved.
+fn register_event_source() -> i32 {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+
+    let key_path = r"SYSTEM\CurrentControlSet\Services\EventLog\Application\DimControl";
+    let hklm = match RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(key_path) {
+        Ok((k, _)) => k,
+        Err(e) => {
+            eprintln!("event-source: cannot create {key_path}: {e}");
+            return 1;
+        }
+    };
+    // Present on every Windows install with .NET Framework 4.x (Win10/11).
+    let msg_dll = r"%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll";
+    if let Err(e) = hklm.set_value("EventMessageFile", &msg_dll) {
+        eprintln!("event-source: cannot set EventMessageFile: {e}");
+        return 1;
+    }
+    // 7 = Informational | Warning | Error.
+    if let Err(e) = hklm.set_value("TypesSupported", &7u32) {
+        eprintln!("event-source: cannot set TypesSupported: {e}");
+        return 1;
+    }
+    0
 }
 
 #[derive(Serialize)]

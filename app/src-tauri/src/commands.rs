@@ -277,10 +277,112 @@ pub fn vt_status(state: State<AppState>) -> VtStatus {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeStatus {
+    /// Epoch ms when desktop notifications resume (0 = not snoozed).
+    pub until_ms: i64,
+}
+
+#[tauri::command]
+pub fn snooze_status(app: AppHandle) -> SnoozeStatus {
+    SnoozeStatus {
+        until_ms: crate::state::snoozed_until(&app),
+    }
+}
+
+/// Snooze desktop notifications for `hours` (None = cancel). Monitoring,
+/// event recording and the UI feed continue; only toasts are suppressed.
+#[tauri::command]
+pub fn snooze_set(app: AppHandle, state: State<AppState>, hours: Option<f64>) -> SnoozeStatus {
+    let until = hours
+        .filter(|h| *h > 0.0)
+        .map(|h| now_ms() + (h * 3_600_000.0) as i64)
+        .unwrap_or(0);
+    if let Ok(guard) = state.store.lock() {
+        let _ = guard.meta_set("snoozed_until_ms", &until.to_string());
+    }
+    let _ = app.emit("snooze", until);
+    SnoozeStatus { until_ms: until }
+}
+
 #[tauri::command]
 pub fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
     AppInfo {
         version: app.package_info().version.to_string(),
         paused: state.paused.load(Ordering::Relaxed),
     }
+}
+
+/// Events inside an epoch-ms range for the history graph's alert shields.
+#[tauri::command]
+pub async fn events_range(
+    state: State<'_, AppState>,
+    from_ms: i64,
+    to_ms: i64,
+    limit: Option<u32>,
+) -> Result<Vec<AlertEvent>, String> {
+    let store = state.store.clone();
+    let limit = limit.unwrap_or(2000);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = store
+            .lock()
+            .map_err(|_| "event store unavailable".to_string())?;
+        guard
+            .events_range(from_ms, to_ms, limit)
+            .map_err(|e| format!("query events: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WelStatus {
+    pub enabled: bool,
+    pub source_registered: bool,
+}
+
+#[tauri::command]
+pub fn wel_status(state: State<AppState>) -> WelStatus {
+    let enabled = state
+        .settings
+        .read()
+        .map(|s| s.alerts.wel_export)
+        .unwrap_or(false);
+    WelStatus {
+        enabled,
+        source_registered: crate::wel::source_registered(),
+    }
+}
+
+/// Register the "DimControl" Application-log source (one UAC prompt via the
+/// elevated helper) so Event Viewer renders the exported alerts verbatim.
+#[tauri::command]
+pub async fn wel_register_source(state: State<'_, AppState>) -> Result<WelStatus, String> {
+    let helper = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("dimcontrol-firewall-helper.exe")))
+        .unwrap_or_else(|| std::path::PathBuf::from("dimcontrol-firewall-helper.exe"));
+    if !helper.exists() {
+        return Err("dimcontrol-firewall-helper.exe not found".into());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::firewall::run_elevated_pub(&helper, "--register-event-source")
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if result != 0 {
+        return Err(format!(
+            "helper exit code {result} — registration may have failed"
+        ));
+    }
+    Ok(WelStatus {
+        enabled: state
+            .settings
+            .read()
+            .map(|s| s.alerts.wel_export)
+            .unwrap_or(false),
+        source_registered: crate::wel::source_registered(),
+    })
 }

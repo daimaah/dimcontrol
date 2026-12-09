@@ -2,11 +2,17 @@
   import { onMount } from "svelte";
   import { cmd } from "../lib/bridge";
   import { ui } from "../lib/stores.svelte";
-  import { fmtDateTime, fmtBytes } from "../lib/format";
+  import { fmtBytes, fmtDateTime } from "../lib/format";
   import type { FirewallActivity, FirewallStatus } from "../lib/types";
   import Icon from "../components/Icon.svelte";
   import EmptyState from "../components/EmptyState.svelte";
   import Sparkline from "../components/Sparkline.svelte";
+
+  interface FirewallProfile {
+    name: string;
+    rules: number;
+    savedMs: number;
+  }
 
   let status = $state<FirewallStatus | null>(null);
   let activity = $state<FirewallActivity[]>([]);
@@ -15,6 +21,9 @@
   let notice = $state("");
   let filter = $state("");
   let manualPath = $state("");
+  let profiles = $state<FirewallProfile[]>([]);
+  let profileName = $state("");
+  let profileBusy = $state("");
 
   // Running apps with a known path, for the picker.
   const candidates = $derived.by(() => {
@@ -33,6 +42,60 @@
   async function refresh(): Promise<void> {
     status = await cmd<FirewallStatus>("firewall_status").catch(() => null);
     activity = await cmd<FirewallActivity[]>("firewall_activity").catch(() => []);
+    profiles = await cmd<FirewallProfile[]>("firewall_profiles").catch(() => []);
+  }
+
+  async function saveProfile(): Promise<void> {
+    const name = profileName.trim();
+    if (!name) return;
+    profileBusy = name;
+    error = "";
+    notice = "";
+    try {
+      const res = await cmd<{ profiles: FirewallProfile[] }>("firewall_profile_save", {
+        name,
+      });
+      profiles = res.profiles;
+      notice = `Snapshot saved as profile "${name}" (${status?.rules.length ?? 0} rules).`;
+      profileName = "";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      profileBusy = "";
+    }
+  }
+
+  async function applyProfile(name: string): Promise<void> {
+    if (!confirm(`Apply profile "${name}"? It REPLACES the current rules (one UAC prompt).`)) {
+      return;
+    }
+    profileBusy = name;
+    error = "";
+    notice = "";
+    try {
+      const res = await cmd<{ profiles: FirewallProfile[]; status: FirewallStatus }>(
+        "firewall_profile_apply",
+        { name },
+      );
+      profiles = res.profiles;
+      status = res.status;
+      notice = `Profile "${name}" applied.`;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      profileBusy = "";
+    }
+  }
+
+  async function deleteProfile(name: string): Promise<void> {
+    profileBusy = name;
+    try {
+      profiles = await cmd<FirewallProfile[]>("firewall_profile_delete", { name });
+    } catch (e) {
+      error = String(e);
+    } finally {
+      profileBusy = "";
+    }
   }
 
   function activityFor(path: string): FirewallActivity | undefined {
@@ -342,5 +405,73 @@
       Block an app above and DimControl installs persistent WFP filters that
       survive reboots.
     </EmptyState>
+  {/if}
+</div>
+
+<div class="card" style="margin-top: 14px">
+  <div class="flex-row" style="margin-bottom: 10px">
+    <strong>Profiles</strong>
+    <span class="spacer"></span>
+    <span class="faint" style="font-size: 12px">
+      Named snapshots of the blocked-set — applying one replaces the current rules
+    </span>
+  </div>
+  <div class="flex-row" style="margin-bottom: 12px">
+    <input
+      type="text"
+      placeholder="New profile name…"
+      bind:value={profileName}
+      style="width: 220px"
+    />
+    <button
+      class="btn"
+      disabled={profileBusy !== "" || profileName.trim().length === 0}
+      onclick={saveProfile}
+    >
+      {profileBusy !== "" && profileBusy === profileName.trim() ? "Saving…" : "Save current rules"}
+    </button>
+  </div>
+  {#if profiles.length > 0}
+    <table style="font-size: 12.5px">
+      <thead>
+        <tr>
+          <th class="no-sort">Profile</th>
+          <th class="num">Blocked apps</th>
+          <th class="no-sort">Saved</th>
+          <th class="no-sort num">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each profiles as p (p.name)}
+          <tr>
+            <td style="font-weight: 600">{p.name}</td>
+            <td class="num">{p.rules}</td>
+            <td class="faint">{fmtDateTime(p.savedMs)}</td>
+            <td class="num">
+              <button
+                class="btn sm primary"
+                disabled={profileBusy !== ""}
+                title="Replace the current rules with this snapshot (one UAC prompt)"
+                onclick={() => applyProfile(p.name)}
+              >
+                {profileBusy === p.name ? "Applying…" : "Apply"}
+              </button>
+              <button
+                class="btn sm"
+                disabled={profileBusy !== ""}
+                onclick={() => deleteProfile(p.name)}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {:else}
+    <div class="faint" style="padding: 8px 0">
+      No profiles yet — set up rules the way you like, then snapshot them under
+      a name (e.g. "Strict", "Gaming") to switch between setups with one click.
+    </div>
   {/if}
 </div>
