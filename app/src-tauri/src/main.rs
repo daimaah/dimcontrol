@@ -39,6 +39,7 @@ fn main() {
             commands::history_range,
             commands::events_list,
             commands::events_ack,
+            commands::events_digest,
             commands::settings_get,
             commands::settings_set,
             commands::pause_set,

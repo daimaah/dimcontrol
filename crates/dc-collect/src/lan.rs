@@ -138,8 +138,12 @@ fn adapters() -> Vec<AdapterView> {
 
     let mut size = 16 * 1024u32;
     let mut buf;
-    // GetAdaptersAddresses is the growable-buffer dance.
+    // GetAdaptersAddresses is the growable-buffer dance — bounded, because
+    // with volatile adapters the reported size can oscillate and an
+    // unbounded retry loop hangs the scanner.
+    let mut attempts = 0;
     loop {
+        attempts += 1;
         buf = vec![0u8; size as usize];
         let rc = unsafe {
             GetAdaptersAddresses(
@@ -153,7 +157,7 @@ fn adapters() -> Vec<AdapterView> {
                 &mut size,
             )
         };
-        if rc == ERROR_BUFFER_OVERFLOW.0 {
+        if rc == ERROR_BUFFER_OVERFLOW.0 && attempts < 3 {
             continue;
         }
         if rc != 0 {

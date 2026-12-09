@@ -68,14 +68,26 @@ What DimControl already covers: persistent per-app firewall (WFP), day-grouped
 events, first-network-activity + new-device + first-run alerts, Things with
 auto-scan, bandwidth hog/quota alerts. The ordered parity plan:
 
-- [ ] **Week 1 — per-app traffic history** (persist ETW/IO-counter bytes over
-      time; Traffic page: graph, per-app filter, top-apps table — shipped;
-      WAN/LAN split rides on the ETW session, next slice) and the **firewall
-      event feed** (WFP blocked connections in Events — shipped as
+- [x] **Week 1 — per-app traffic history** (persist ETW/IO-counter bytes over
+      time; Traffic page: graph, per-app filter, top-apps table) and the
+      **firewall event feed** (WFP blocked connections in Events — shipped as
       blocked-attempt detection via SYN_SENT rows + rule-change events).
-- [ ] **Week 2 — security monitors**: app version-change alert, proxy and
-      DNS settings monitors, RDP detection, ARP spoofing detection (gateway
-      MAC change), while-you-were-away digest.
+      The Traffic **WAN/LAN split** shipped with week 2: while the elevated
+      ETW session runs, a poller diffs its per-pid/per-host snapshot every
+      15 s, classifies each remote host (RFC1918/link-local/loopback/ULA →
+      LAN, routed → WAN), and persists exact `lan`/`wan` scope rows — the
+      Traffic page's Estimate/Exact switch draws the two curves and keeps
+      the split after the session ends.
+- [x] **Week 2 — security monitors**: application version-change alert
+      (persisted exe→version baseline, so updates installed while closed
+      alert on the next sweep), proxy settings monitor (WinINET registry),
+      DNS settings monitor (per-adapter servers via GetAdaptersAddresses),
+      RDP detection (established local-port-3389 sessions, deduped per
+      remote host), ARP spoofing detection (gateway IP→MAC diff between
+      Things scans, critical severity), and the while-you-were-away digest
+      (Events-page banner counting events since the last visit). All
+      toggleable in Settings; the sweep runs on its own thread so a hung
+      FFI call can never stall the sampler loop.
 - [ ] **Week 3 — enrichment**: VirusTotal hash reputation (opt-in key,
       hash-only), mDNS/SSDP device fingerprinting for Things, firewall
       profiles + rule cleanup + per-app sparklines, machine-wide Data Plan

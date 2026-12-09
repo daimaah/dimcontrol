@@ -157,6 +157,17 @@
         </div>
         <input type="checkbox" bind:checked={draft.lan.alertNewDevices} />
       </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">ARP spoofing detection</div>
+          <div class="setting-desc">
+            Raise a critical alert when a gateway IP starts resolving to a
+            different MAC address between scans — the classic
+            man-in-the-middle signature.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.lan.alertArpSpoofing} />
+      </div>
     </div>
 
     <div class="settings-section">
@@ -192,6 +203,46 @@
           </div>
         </div>
         <input type="checkbox" bind:checked={draft.alerts.firstRuns} />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Application version changes</div>
+          <div class="setting-desc">
+            Alert when a tracked application's file version changes —
+            including updates installed while DimControl was closed.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.alerts.versionChanges} />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Proxy setting changes</div>
+          <div class="setting-desc">
+            Alert when the system proxy configuration (server or PAC script)
+            changes — a common persistence trick for traffic interception.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.alerts.proxyChanges} />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">DNS setting changes</div>
+          <div class="setting-desc">
+            Alert when a network adapter's DNS servers change. Hijacked
+            resolvers redirect your traffic silently.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.alerts.dnsChanges} />
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="main">Remote Desktop detection</div>
+          <div class="setting-desc">
+            Alert when an established Remote Desktop (port 3389) session to
+            this machine is observed, once per remote host.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.alerts.rdpDetection} />
       </div>
       <div class="setting-row">
         <div>

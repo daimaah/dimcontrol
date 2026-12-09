@@ -16,6 +16,16 @@ pub enum AlertKind {
     Bandwidth,
     /// Firewall rule changed, or a blocked app attempted to connect.
     Firewall,
+    /// An application's file version changed (update detected).
+    AppVersionChange,
+    /// System-wide proxy configuration changed.
+    ProxyChange,
+    /// Adapter DNS server configuration changed.
+    DnsChange,
+    /// An established Remote Desktop session was observed.
+    Rdp,
+    /// The default gateway's MAC address changed — possible ARP spoofing.
+    ArpSpoof,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

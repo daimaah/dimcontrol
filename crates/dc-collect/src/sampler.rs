@@ -6,9 +6,10 @@
 //! process-dependent alert rules). The default interval is 1 s, so heavy work
 //! runs at ~2 s — the same cadence the UI consumes processes at.
 
-use dc_alerts::AlertEngine;
+use dc_alerts::{AlertEngine, SecurityReadings};
 use dc_core::{
     gpu_key, temp_key, AlertEvent, AppTrafficRow, IoInfo, MinuteRow, Settings, Snapshot, Tick,
+    TrafficScope,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,10 +17,13 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 
-use crate::{battery, gpu, netstat, pdh, system, temps};
+use crate::{battery, gpu, netstat, pdh, security, system, temps};
 
 /// Heavy work runs every Nth tick.
 const HEAVY_EVERY_TICKS: u64 = 2;
+/// Security monitor sweep (proxy/DNS state + version re-checks) runs every
+/// Nth heavy tick (~2 s each) — 30 ≈ once a minute.
+const SECURITY_EVERY_HEAVY_TICKS: u64 = 30;
 
 pub struct Sampler {
     settings: Arc<RwLock<Settings>>,
@@ -32,11 +36,17 @@ pub struct Sampler {
     /// Lowercased executables blocked by the app firewall, shared with the
     /// app layer (updated on rule apply/remove).
     blocked_apps: Arc<RwLock<HashSet<String>>>,
+    /// Persisted exe → last-seen file version (the version-change monitor's
+    /// cross-restart baseline), read once at startup.
+    version_seed: HashMap<String, String>,
     paused: Arc<AtomicBool>,
     tick_tx: watch::Sender<Arc<Tick>>,
     alert_tx: mpsc::Sender<AlertEvent>,
     batch_tx: mpsc::Sender<Vec<MinuteRow>>,
     app_tx: mpsc::Sender<Vec<AppTrafficRow>>,
+    /// Fresh (path, version) pairs from the version watcher, persisted by the
+    /// app layer (adoptions + changes).
+    version_tx: mpsc::Sender<Vec<(String, String)>>,
 }
 
 struct MinuteAgg {
@@ -87,22 +97,26 @@ impl Sampler {
         startup_whitelist: Arc<RwLock<HashSet<String>>>,
         seen_apps: Arc<RwLock<HashSet<String>>>,
         blocked_apps: Arc<RwLock<HashSet<String>>>,
+        version_seed: HashMap<String, String>,
         paused: Arc<AtomicBool>,
         tick_tx: watch::Sender<Arc<Tick>>,
         alert_tx: mpsc::Sender<AlertEvent>,
         batch_tx: mpsc::Sender<Vec<MinuteRow>>,
         app_tx: mpsc::Sender<Vec<AppTrafficRow>>,
+        version_tx: mpsc::Sender<Vec<(String, String)>>,
     ) -> Self {
         Self {
             settings,
             startup_whitelist,
             seen_apps,
             blocked_apps,
+            version_seed,
             paused,
             tick_tx,
             alert_tx,
             batch_tx,
             app_tx,
+            version_tx,
         }
     }
 
@@ -117,11 +131,23 @@ impl Sampler {
             self.seen_apps.clone(),
             self.blocked_apps.clone(),
         );
+        let versions = security::VersionWatcher::new(self.version_seed.clone());
+        // Security sweeps run on a dedicated OS thread: their FFI calls
+        // (GetAdaptersAddresses buffer retries, file-version reads on
+        // network paths) can block for a long time, and blocking the
+        // sampler loop froze the whole app once already. The watcher lives
+        // in a cell the sweep thread takes/returns; while a sweep is in
+        // flight no new one spawns, so a wedged call costs the monitors
+        // their cadence, never the tick loop.
+        let (sec_tx, sec_rx) =
+            std::sync::mpsc::channel::<(SecurityReadings, Vec<(String, String)>)>();
+        let watcher_cell = Arc::new(std::sync::Mutex::new(Some(versions)));
 
         let mut aggs: HashMap<String, MinuteAgg> = HashMap::new();
         let mut current_minute = 0i64;
         let mut generation = 0u64;
         let mut tick_no: u64 = 0;
+        let mut heavy_tick_no: u64 = 0;
         let mut last_tick_at = Instant::now();
         // Per-app network bytes accumulated within the current minute from
         // the IO-counter rate estimate (combined directions).
@@ -210,6 +236,7 @@ impl Sampler {
 
             // Heavy refresh: full process table + connections + alerts (2 s).
             let procs = if heavy {
+                heavy_tick_no += 1;
                 let mut procs = sys.refresh_processes(secs);
                 let conn_map = netstat::connections_by_pid();
                 for p in &mut procs {
@@ -218,6 +245,45 @@ impl Sampler {
                     }
                 }
                 let procs = Arc::new(procs);
+                // Security sweep every ~minute, on its own thread. Results
+                // come back through the std channel, drained without
+                // blocking.
+                let watcher_ready = watcher_cell.lock().map(|g| g.is_some()).unwrap_or(false);
+                if heavy_tick_no.is_multiple_of(SECURITY_EVERY_HEAVY_TICKS) && watcher_ready {
+                    let tx = sec_tx.clone();
+                    let cell = watcher_cell.clone();
+                    let paths: Vec<String> = procs.iter().filter_map(|p| p.path.clone()).collect();
+                    let _ = std::thread::Builder::new()
+                        .name("security-sweep".into())
+                        .spawn(move || {
+                            let taken = cell.lock().ok().and_then(|mut g| g.take());
+                            let Some(mut watcher) = taken else {
+                                return;
+                            };
+                            let proxy_state = security::proxy_state();
+                            let dns_state = security::dns_state();
+                            let poll = watcher.poll(&paths);
+                            let sec = SecurityReadings {
+                                proxy: proxy_state,
+                                dns: dns_state,
+                                version_changes: poll
+                                    .changes
+                                    .into_iter()
+                                    .map(|c| (c.path, c.old, c.new))
+                                    .collect(),
+                            };
+                            if let Ok(mut g) = cell.lock() {
+                                *g = Some(watcher);
+                            }
+                            let _ = tx.send((sec, poll.seen));
+                        });
+                }
+                while let Ok((sec, seen)) = sec_rx.try_recv() {
+                    if !seen.is_empty() {
+                        let _ = self.version_tx.send(seen).await;
+                    }
+                    engine.set_security(sec);
+                }
                 for ev in engine.check(&snapshot, &procs, now_ms) {
                     let _ = self.alert_tx.send(ev).await;
                 }
@@ -253,6 +319,7 @@ impl Sampler {
                             ts_minute: current_minute / 60_000,
                             app,
                             bytes,
+                            scope: TrafficScope::Total,
                         })
                         .collect();
                     let _ = self.app_tx.send(rows).await;

@@ -35,6 +35,10 @@ pub struct LanState {
     last_scan: Mutex<Option<ScanMeta>>,
     /// Downloaded IEEE OUI map, kept hot for list enrichment.
     oui: Mutex<Option<Arc<HashMap<String, String>>>>,
+    /// Known gateway IP → MAC map from the previous scan. A gateway IP
+    /// resolving to a DIFFERENT MAC between scans is the ARP-spoofing
+    /// signature. None until the first scan adopts silently.
+    gateways: Mutex<Option<HashMap<String, String>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,6 +59,7 @@ impl LanState {
             wake: AtomicBool::new(false),
             last_scan: Mutex::new(None),
             oui: Mutex::new(None),
+            gateways: Mutex::new(None),
         }
     }
 }
@@ -343,6 +348,64 @@ pub(crate) async fn run_scan(
         let ev = persist_event(state.store.clone(), ev).await;
         let _ = app.emit("alert", &ev);
         toast(app, &ev);
+    }
+
+    // ARP-spoofing watch: a default-gateway IP that starts resolving to a
+    // different MAC between scans means someone is answering ARP for the
+    // router (or the router hardware genuinely changed — the alert says
+    // which, so the user can judge). First scan adopts silently.
+    {
+        let current: HashMap<String, String> = result
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let mac = e.mac.as_ref()?;
+                result
+                    .gateway_ips
+                    .iter()
+                    .any(|g| g == &e.ip)
+                    .then(|| (e.ip.clone(), mac.clone()))
+            })
+            .collect();
+        let alerts_enabled = state
+            .settings
+            .read()
+            .map(|s| s.lan.alert_arp_spoofing)
+            .unwrap_or(true);
+        let mut spoof_events: Vec<AlertEvent> = Vec::new();
+        if let Ok(mut known) = state.lan.gateways.lock() {
+            if let Some(prev) = known.as_ref() {
+                for (ip, mac) in &current {
+                    if let Some(old_mac) = prev.get(ip) {
+                        if old_mac != mac && alerts_enabled {
+                            spoof_events.push(AlertEvent {
+                                id: 0,
+                                timestamp_ms: now,
+                                kind: AlertKind::ArpSpoof,
+                                severity: Severity::Critical,
+                                title: "Possible ARP spoofing".into(),
+                                message: format!(
+                                    "The gateway {ip} changed MAC address from {old_mac} to {mac}. If you did not replace your router, someone on this network may be intercepting traffic."
+                                ),
+                                acknowledged: false,
+                                app_path: None,
+                            });
+                        }
+                    }
+                }
+                // Adopt the newest map either way so each change alerts once.
+                if !current.is_empty() {
+                    *known = Some(current);
+                }
+            } else if !current.is_empty() {
+                *known = Some(current);
+            }
+        }
+        for ev in spoof_events {
+            let ev = persist_event(state.store.clone(), ev).await;
+            let _ = app.emit("alert", &ev);
+            toast(app, &ev);
+        }
     }
 
     let meta = ScanMeta {

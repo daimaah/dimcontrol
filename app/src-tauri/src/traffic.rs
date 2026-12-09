@@ -226,21 +226,41 @@ pub struct TrafficAppTotal {
 #[serde(rename_all = "camelCase")]
 pub struct TrafficHistoryResponse {
     /// Aggregated transfer rate (bytes per second averaged over the bucket).
+    /// The estimate source; empty in exact mode (use lan/wan instead).
     pub series: SeriesResponse,
+    /// Exact LAN-side rate series; present in exact mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lan: Option<SeriesResponse>,
+    /// Exact WAN-side rate series; present in exact mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wan: Option<SeriesResponse>,
     /// Top apps in the range, most traffic first.
     pub apps: Vec<TrafficAppTotal>,
     pub step_secs: i64,
 }
 
-/// Per-app network traffic history from the persisted minute estimates
-/// (IO-counter, combined directions). Bucket size follows the range like
-/// the metric history does.
+fn bucketed_series(raw: Vec<(i64, i64)>, step_secs: i64) -> SeriesResponse {
+    let points = raw
+        .into_iter()
+        .map(|(t_ms, bytes)| Point {
+            t_ms,
+            // Average bytes/second over the bucket for a familiar unit.
+            value: bytes as f64 / (step_secs as f64),
+        })
+        .collect();
+    SeriesResponse { points, step_secs }
+}
+
+/// Per-app network traffic history from the persisted minute rows. Source
+/// "estimate" (default) reads the always-on IO-counter totals; "exact" reads
+/// the ETW session's LAN/WAN-split rows (recorded while the session runs).
 #[tauri::command]
 pub fn traffic_history(
     state: State<AppState>,
     app: Option<String>,
     from_ms: i64,
     to_ms: i64,
+    source: Option<String>,
 ) -> Result<TrafficHistoryResponse, String> {
     let span = (to_ms - from_ms).max(60_000);
     let step_secs: i64 = if span <= 2 * 3_600_000 {
@@ -256,19 +276,63 @@ pub fn traffic_history(
         .store
         .lock()
         .map_err(|_| "history store unavailable".to_string())?;
+    let exact = source.as_deref() == Some("exact");
+    let step_minutes = step_secs / 60;
+    if exact {
+        let lan_raw = store
+            .traffic_series(
+                app.as_deref(),
+                &[dc_core::TrafficScope::Lan],
+                from_ms,
+                to_ms,
+                step_minutes,
+            )
+            .map_err(|e| format!("traffic series: {e}"))?;
+        let wan_raw = store
+            .traffic_series(
+                app.as_deref(),
+                &[dc_core::TrafficScope::Wan],
+                from_ms,
+                to_ms,
+                step_minutes,
+            )
+            .map_err(|e| format!("traffic series: {e}"))?;
+        let apps = store
+            .traffic_apps(
+                &[dc_core::TrafficScope::Lan, dc_core::TrafficScope::Wan],
+                from_ms,
+                to_ms,
+                15,
+            )
+            .map_err(|e| format!("traffic apps: {e}"))?
+            .into_iter()
+            .map(|(app, bytes)| TrafficAppTotal {
+                app,
+                bytes: bytes.max(0) as u64,
+            })
+            .collect();
+        return Ok(TrafficHistoryResponse {
+            series: SeriesResponse {
+                points: Vec::new(),
+                step_secs,
+            },
+            lan: Some(bucketed_series(lan_raw, step_secs)),
+            wan: Some(bucketed_series(wan_raw, step_secs)),
+            apps,
+            step_secs,
+        });
+    }
     let raw = store
-        .traffic_series(app.as_deref(), from_ms, to_ms, step_secs / 60)
+        .traffic_series(
+            app.as_deref(),
+            &[dc_core::TrafficScope::Total],
+            from_ms,
+            to_ms,
+            step_minutes,
+        )
         .map_err(|e| format!("traffic series: {e}"))?;
-    let points: Vec<Point> = raw
-        .into_iter()
-        .map(|(t_ms, bytes)| Point {
-            t_ms,
-            // Average bytes/second over the bucket for a familiar unit.
-            value: bytes as f64 / (step_secs as f64),
-        })
-        .collect();
     let apps = store
-        .traffic_apps(from_ms, to_ms, 15)
+        .traffic_apps(&[dc_core::TrafficScope::Total], from_ms, to_ms, 15)
         .map_err(|e| format!("traffic apps: {e}"))?
         .into_iter()
         .map(|(app, bytes)| TrafficAppTotal {
@@ -277,7 +341,9 @@ pub fn traffic_history(
         })
         .collect();
     Ok(TrafficHistoryResponse {
-        series: SeriesResponse { points, step_secs },
+        series: bucketed_series(raw, step_secs),
+        lan: None,
+        wan: None,
         apps,
         step_secs,
     })

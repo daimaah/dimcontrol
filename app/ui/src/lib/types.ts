@@ -138,7 +138,12 @@ export type AlertKind =
   | "first-run"
   | "new-device"
   | "bandwidth"
-  | "firewall";
+  | "firewall"
+  | "app-version-change"
+  | "proxy-change"
+  | "dns-change"
+  | "rdp"
+  | "arp-spoof";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -187,6 +192,14 @@ export interface AlertSettings {
   hogSustainedSecs: number;
   /** Per-app estimated bytes per UTC day; 0 disables. */
   dailyQuotaBytes: number;
+  /** Application version-change monitor. */
+  versionChanges: boolean;
+  /** System proxy configuration monitor. */
+  proxyChanges: boolean;
+  /** Adapter DNS server monitor. */
+  dnsChanges: boolean;
+  /** Inbound Remote Desktop session detection. */
+  rdpDetection: boolean;
 }
 
 export interface Settings {
@@ -204,6 +217,8 @@ export interface LanSettings {
   enabled: boolean;
   scanIntervalMin: number;
   alertNewDevices: boolean;
+  /** Alert when a gateway IP starts resolving to a different MAC. */
+  alertArpSpoofing: boolean;
 }
 
 export interface WhitelistEntry {
@@ -320,8 +335,22 @@ export interface TrafficAppTotal {
   bytes: number;
 }
 
+export type TrafficSource = "estimate" | "exact";
+
 export interface TrafficHistoryResponse {
+  /** Estimate source: aggregated transfer rate (B/s per bucket). */
   series: SeriesResponse;
+  /** Exact source: LAN-side rate series. */
+  lan?: SeriesResponse | null;
+  /** Exact source: WAN-side rate series. */
+  wan?: SeriesResponse | null;
   apps: TrafficAppTotal[];
   stepSecs: number;
+}
+
+export interface AwayDigest {
+  sinceMs: number;
+  total: number;
+  /** Kebab-case alert kind → count, largest first. */
+  byKind: [string, number][];
 }

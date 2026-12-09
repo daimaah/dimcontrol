@@ -22,6 +22,32 @@ const STARTUP_SCAN_EVERY_TICKS: u64 = 15;
 /// dt between bandwidth checks is clamped to this (a pause or laptop sleep
 /// must not mass-credit hours of "transfer" to whatever runs next).
 const BANDWIDTH_DT_CAP_MS: i64 = 15_000;
+/// Remote Desktop port (inbound sessions on it are alerted).
+const RDP_PORT: u16 = 3389;
+/// Minimum gap between two alerts of the same settings monitor, so a
+/// flapping read (e.g. a PAC URL toggling) can't spam the feed.
+const STATE_CHANGE_COOLDOWN_MS: i64 = 60_000;
+
+/// Which settings monitor a state string belongs to.
+#[derive(Debug, Clone, Copy)]
+enum SecMonitor {
+    Proxy,
+    Dns,
+}
+
+/// Readings from the Windows-backed security collectors (dc-collect), passed
+/// in by the sampler. The engine owns baselines, dedup and cooldowns; these
+/// are just raw comparable states and pre-computed version changes.
+#[derive(Debug, Default)]
+pub struct SecurityReadings {
+    /// Canonical proxy state string, or None when not polled this tick or
+    /// the read failed.
+    pub proxy: Option<String>,
+    /// Canonical per-adapter DNS state string, same None semantics.
+    pub dns: Option<String>,
+    /// Detected application version changes (old/new both known, differing).
+    pub version_changes: Vec<(String, String, String)>,
+}
 
 pub struct AlertEngine {
     settings: Arc<RwLock<Settings>>,
@@ -60,6 +86,18 @@ pub struct AlertEngine {
     quota_day: i64,
     quota_alerted: HashSet<String>,
     last_bw_check_ms: Option<i64>,
+    /// First observation of the proxy state adopts silently; later
+    /// differences alert.
+    proxy_baseline: Option<String>,
+    proxy_last_alert_ms: i64,
+    /// Same for per-adapter DNS servers.
+    dns_baseline: Option<String>,
+    dns_last_alert_ms: i64,
+    /// Remote hosts with an established RDP session already reported.
+    rdp_seen: HashSet<String>,
+    /// Readings for THIS tick, set by the sampler via [`Self::set_security`].
+    /// Taken (not borrowed) inside check so the rule methods can mutate.
+    security: SecurityReadings,
     tick: u64,
 }
 
@@ -96,8 +134,21 @@ impl AlertEngine {
             quota_day: 0,
             quota_alerted: HashSet::new(),
             last_bw_check_ms: None,
+            proxy_baseline: None,
+            proxy_last_alert_ms: 0,
+            dns_baseline: None,
+            dns_last_alert_ms: 0,
+            rdp_seen: HashSet::new(),
+            security: SecurityReadings::default(),
             tick: 0,
         }
+    }
+
+    /// Feed this tick's Windows-backed security readings (proxy/DNS state
+    /// strings and detected application version changes). Consumed by the
+    /// next `check()` call; unset ticks see empty readings.
+    pub fn set_security(&mut self, sec: SecurityReadings) {
+        self.security = sec;
     }
 
     /// Evaluate every rule against the current tick.
@@ -113,6 +164,7 @@ impl AlertEngine {
             .read()
             .map(|s| s.alerts.clone())
             .unwrap_or_default();
+        let sec = std::mem::take(&mut self.security);
         let mut out = Vec::new();
 
         if cfg.hosts_file_changes {
@@ -156,9 +208,134 @@ impl AlertEngine {
         if cfg.bandwidth_hog_enabled || cfg.daily_quota_bytes > 0 {
             self.check_bandwidth(procs, now_ms, &cfg, &mut out);
         }
+        if cfg.rdp_detection {
+            self.check_rdp(procs, now_ms, &mut out);
+        }
+        if let Some(state) = &sec.proxy {
+            if cfg.proxy_changes {
+                self.check_state_change(
+                    SecMonitor::Proxy,
+                    state,
+                    now_ms,
+                    AlertKind::ProxyChange,
+                    "Proxy settings changed",
+                    &mut out,
+                );
+            }
+        }
+        if let Some(state) = &sec.dns {
+            if cfg.dns_changes {
+                self.check_state_change(
+                    SecMonitor::Dns,
+                    state,
+                    now_ms,
+                    AlertKind::DnsChange,
+                    "DNS settings changed",
+                    &mut out,
+                );
+            }
+        }
+        for (path, old, new) in &sec.version_changes {
+            if cfg.version_changes {
+                let app = display_name(&path.to_lowercase());
+                out.push(make_event(
+                    now_ms,
+                    AlertKind::AppVersionChange,
+                    Severity::Info,
+                    "Application updated",
+                    format!("{app} changed version from {old} to {new}."),
+                    Some(path.clone()),
+                ));
+            }
+        }
         self.check_blocked_attempts(procs, now_ms, &mut out);
         self.check_sustained(snap, now_ms, &cfg, &mut out);
         out
+    }
+
+    /// Baseline + diff for a canonical state string (proxy, DNS): the first
+    /// observation adopts silently, later differences alert once per change.
+    fn check_state_change(
+        &mut self,
+        monitor: SecMonitor,
+        state: &str,
+        now_ms: i64,
+        kind: AlertKind,
+        title: &'static str,
+        out: &mut Vec<AlertEvent>,
+    ) {
+        let (baseline_slot, last_alert) = match monitor {
+            SecMonitor::Proxy => (&mut self.proxy_baseline, &mut self.proxy_last_alert_ms),
+            SecMonitor::Dns => (&mut self.dns_baseline, &mut self.dns_last_alert_ms),
+        };
+        match baseline_slot {
+            None => {
+                *baseline_slot = Some(state.to_string());
+            }
+            Some(baseline) if baseline != state => {
+                if now_ms - *last_alert >= STATE_CHANGE_COOLDOWN_MS {
+                    *last_alert = now_ms;
+                    out.push(make_event(
+                        now_ms,
+                        kind,
+                        Severity::Warning,
+                        title,
+                        format!("Was: {baseline}. Now: {state}."),
+                        None,
+                    ));
+                }
+                // Track the new state even inside the cooldown window so
+                // flapping reads never re-alert for an already-seen value.
+                *baseline_slot = Some(state.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    /// Established TCP sessions whose LOCAL port is the RDP port: someone is
+    /// connected to this machine over Remote Desktop. Deduped per remote
+    /// host for the session (a reconnect from the same host stays silent).
+    fn check_rdp(&mut self, procs: &[ProcessInfo], now_ms: i64, out: &mut Vec<AlertEvent>) {
+        for p in procs {
+            for c in p.connections.iter() {
+                if c.proto != Proto::Tcp {
+                    continue;
+                }
+                let Some(state) = &c.state else { continue };
+                if state != "ESTABLISHED" {
+                    continue;
+                }
+                let local_port: u16 = match c.local.rsplit_once(':') {
+                    Some((_, port)) => match port.parse() {
+                        Ok(v) => v,
+                        Err(_) => continue,
+                    },
+                    None => continue,
+                };
+                if local_port != RDP_PORT {
+                    continue;
+                }
+                let Some(remote) = &c.remote else { continue };
+                let host = remote
+                    .rsplit_once(':')
+                    .map(|(h, _)| h.to_string())
+                    .unwrap_or_else(|| remote.clone());
+                if !self.rdp_seen.insert(host.clone()) {
+                    continue;
+                }
+                if self.rdp_seen.len() > CONNECTION_SEEN_CAP {
+                    self.rdp_seen.clear();
+                }
+                out.push(make_event(
+                    now_ms,
+                    AlertKind::Rdp,
+                    Severity::Warning,
+                    "Remote Desktop session",
+                    format!("A remote desktop session is established from {host}."),
+                    None,
+                ));
+            }
+        }
     }
 
     /// Firewall event feed: while an app is blocked, WFP silently drops its
@@ -1006,5 +1183,229 @@ mod tests {
             events.iter().all(|ev| ev.kind != AlertKind::FirstRun),
             "first_runs=false must suppress first-run alerts"
         );
+    }
+
+    #[test]
+    fn proxy_change_adopts_then_alerts_once_per_value() {
+        let mut e = engine();
+        let s = snap(0.0, 0.0);
+        let mut t = 1_000;
+
+        // First reading adopts silently.
+        e.set_security(SecurityReadings {
+            proxy: Some("off".into()),
+            ..Default::default()
+        });
+        assert!(e.check(&s, &[], t).is_empty());
+
+        // Same value: silent.
+        e.set_security(SecurityReadings {
+            proxy: Some("off".into()),
+            ..Default::default()
+        });
+        assert!(e.check(&s, &[], t).is_empty());
+
+        // Changed value: one warning.
+        t += 120_000;
+        e.set_security(SecurityReadings {
+            proxy: Some("on (server: 10.0.0.1:8080)".into()),
+            ..Default::default()
+        });
+        let alerts = e.check(&s, &[], t);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, AlertKind::ProxyChange);
+        assert!(alerts[0].message.contains("8080"));
+
+        // The new value is already tracked; the cooldown suppresses the flap
+        // back and forth within the window.
+        e.set_security(SecurityReadings {
+            proxy: Some("off".into()),
+            ..Default::default()
+        });
+        assert!(e.check(&s, &[], t + 1_000).is_empty());
+
+        // Toggle off: never alerts.
+        let mut e = engine();
+        e.settings = Arc::new(RwLock::new(Settings {
+            alerts: AlertSettings {
+                proxy_changes: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        e.set_security(SecurityReadings {
+            proxy: Some("off".into()),
+            ..Default::default()
+        });
+        let _ = e.check(&s, &[], t);
+        e.set_security(SecurityReadings {
+            proxy: Some("on (server: x:1)".into()),
+            ..Default::default()
+        });
+        assert!(e.check(&s, &[], t + 120_000).is_empty());
+    }
+
+    #[test]
+    fn dns_change_alerts_with_before_and_after() {
+        let mut e = engine();
+        let s = snap(0.0, 0.0);
+        e.set_security(SecurityReadings {
+            dns: Some("Ethernet: 192.168.1.1".into()),
+            ..Default::default()
+        });
+        assert!(e.check(&s, &[], 1_000).is_empty());
+        e.set_security(SecurityReadings {
+            dns: Some("Ethernet: 1.1.1.1".into()),
+            ..Default::default()
+        });
+        let alerts = e.check(&s, &[], 61_000);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, AlertKind::DnsChange);
+        assert_eq!(alerts[0].severity, Severity::Warning);
+        assert!(alerts[0].message.contains("192.168.1.1"));
+        assert!(alerts[0].message.contains("1.1.1.1"));
+    }
+
+    #[test]
+    fn version_changes_report_old_and_new() {
+        let mut e = engine();
+        let s = snap(0.0, 0.0);
+        e.set_security(SecurityReadings {
+            version_changes: vec![(
+                r"C:\Apps\chrome.exe".to_string(),
+                "120.0.1".to_string(),
+                "121.0.2".to_string(),
+            )],
+            ..Default::default()
+        });
+        let alerts = e.check(&s, &[], 1_000);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, AlertKind::AppVersionChange);
+        assert_eq!(alerts[0].severity, Severity::Info);
+        assert_eq!(alerts[0].app_path.as_deref(), Some(r"C:\Apps\chrome.exe"));
+        assert!(alerts[0].message.contains("120.0.1"));
+        assert!(alerts[0].message.contains("121.0.2"));
+
+        // Toggle off suppresses.
+        let mut e = engine();
+        e.settings = Arc::new(RwLock::new(Settings {
+            alerts: AlertSettings {
+                version_changes: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        e.set_security(SecurityReadings {
+            version_changes: vec![(
+                r"C:\Apps\chrome.exe".to_string(),
+                "1".to_string(),
+                "2".to_string(),
+            )],
+            ..Default::default()
+        });
+        assert!(e.check(&s, &[], 2_000).is_empty());
+    }
+
+    fn proc_with_conn_full(
+        path: &str,
+        local: &str,
+        remote: Option<&str>,
+        state: &str,
+    ) -> ProcessInfo {
+        ProcessInfo {
+            pid: 7,
+            name: "svc.exe".into(),
+            path: Some(path.into()),
+            connections: std::sync::Arc::new(vec![NetConnection {
+                proto: Proto::Tcp,
+                local: local.into(),
+                remote: remote.map(|r| r.into()),
+                state: Some(state.into()),
+            }]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rdp_session_alerts_once_per_host() {
+        let mut e = engine();
+        let s = snap(0.0, 0.0);
+        let mut p = proc_with_conn_full(
+            r"C:\Windows\System32\svchost.exe",
+            "10.0.0.2:3389",
+            Some("203.0.113.9:51000"),
+            "ESTABLISHED",
+        );
+
+        let alerts = e.check(&s, std::slice::from_ref(&p), 1_000);
+        let rdps: Vec<_> = alerts
+            .iter()
+            .filter(|ev| ev.kind == AlertKind::Rdp)
+            .collect();
+        assert_eq!(rdps.len(), 1);
+        assert!(rdps[0].message.contains("203.0.113.9"));
+
+        // Same session seen again: deduped.
+        assert!(e
+            .check(&s, std::slice::from_ref(&p), 2_000)
+            .iter()
+            .all(|ev| ev.kind != AlertKind::Rdp));
+
+        // A different remote host alerts again.
+        p.connections = std::sync::Arc::new(vec![NetConnection {
+            proto: Proto::Tcp,
+            local: "10.0.0.2:3389".into(),
+            remote: Some("203.0.113.10:51001".into()),
+            state: Some("ESTABLISHED".into()),
+        }]);
+        let alerts = e.check(&s, std::slice::from_ref(&p), 3_000);
+        assert_eq!(
+            alerts.iter().filter(|ev| ev.kind == AlertKind::Rdp).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn non_rdp_ports_and_states_stay_silent() {
+        let mut e = engine();
+        let s = snap(0.0, 0.0);
+        let listening = proc_with_conn_full(
+            r"C:\Windows\System32\svchost.exe",
+            "0.0.0.0:3389",
+            None,
+            "LISTEN",
+        );
+        assert!(e.check(&s, &[listening], 1_000).is_empty());
+
+        let outbound = proc_with_conn_full(
+            r"C:\Apps\client.exe",
+            "10.0.0.2:51000",
+            Some("203.0.113.9:3389"),
+            "ESTABLISHED",
+        );
+        // Remote port 3389 (an outgoing RDP client) is not an inbound
+        // session. (The generic new-connection rule may still fire for the
+        // host — only the Rdp kind matters here.)
+        assert!(e
+            .check(&s, &[outbound], 2_000)
+            .iter()
+            .all(|ev| ev.kind != AlertKind::Rdp));
+
+        // Toggle off.
+        let mut e = engine();
+        e.settings = Arc::new(RwLock::new(Settings {
+            alerts: AlertSettings {
+                rdp_detection: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        let session = proc_with_conn_full(
+            r"C:\Windows\System32\svchost.exe",
+            "10.0.0.2:3389",
+            Some("203.0.113.9:51000"),
+            "ESTABLISHED",
+        );
+        assert!(e.check(&s, &[session], 3_000).is_empty());
     }
 }

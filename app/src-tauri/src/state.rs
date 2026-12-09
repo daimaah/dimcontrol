@@ -1,8 +1,8 @@
 //! Application state: settings, history store, sampler wiring, event bridge.
 
-use dc_core::{AlertEvent, AppTrafficRow, MinuteRow, Settings, Tick};
+use dc_core::{ip_scope, AlertEvent, AppTrafficRow, MinuteRow, Settings, Tick, TrafficScope};
 use dc_store::Store;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
@@ -70,11 +70,22 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
             .unwrap_or_default();
         Arc::new(RwLock::new(paths.into_iter().collect::<HashSet<String>>()))
     };
+    // Version-change monitor baseline: last seen file version per executable
+    // (persisted), so an update that happened while DimControl was closed
+    // still alerts on the next sweep.
+    let version_seed: HashMap<String, String> = store
+        .lock()
+        .map_err(|e| format!("open store: {e}"))?
+        .app_versions_all()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
 
     let (tick_tx, tick_rx) = watch::channel(Arc::new(Tick::default()));
     let (alert_tx, alert_rx) = mpsc::channel::<AlertEvent>(256);
     let (batch_tx, batch_rx) = mpsc::channel::<Vec<MinuteRow>>(64);
     let (app_tx, app_rx) = mpsc::channel::<Vec<AppTrafficRow>>(64);
+    let (version_tx, version_rx) = mpsc::channel::<Vec<(String, String)>>(64);
 
     tauri::async_runtime::spawn(
         dc_collect::Sampler::new(
@@ -82,11 +93,13 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
             startup_whitelist.clone(),
             seen_apps.clone(),
             blocked_apps.clone(),
+            version_seed,
             paused.clone(),
             tick_tx,
             alert_tx,
             batch_tx,
-            app_tx,
+            app_tx.clone(),
+            version_tx,
         )
         .run(),
     );
@@ -98,6 +111,15 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
     {
         let store = store.clone();
         tauri::async_runtime::spawn(app_traffic_writer(store, app_rx));
+    }
+    {
+        let store = store.clone();
+        tauri::async_runtime::spawn(version_writer(store, version_rx));
+    }
+    {
+        let app_tx = app_tx.clone();
+        let tick_rx = tick_rx.clone();
+        tauri::async_runtime::spawn(scope_traffic_poller(app_tx, tick_rx));
     }
     {
         let handle = app.clone();
@@ -131,6 +153,131 @@ async fn app_traffic_writer(store: Arc<Mutex<Store>>, mut rx: mpsc::Receiver<Vec
             }
         })
         .await;
+    }
+}
+
+/// Persist the version watcher's fresh (path, version) pairs — both silent
+/// adoptions and detected changes — so the baseline survives restarts.
+async fn version_writer(store: Arc<Mutex<Store>>, mut rx: mpsc::Receiver<Vec<(String, String)>>) {
+    while let Some(rows) = rx.recv().await {
+        let st = store.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(guard) = st.lock() {
+                let now = now_ms();
+                for (path, version) in rows {
+                    if let Err(e) = guard.app_version_set(&path, &version, now) {
+                        tracing::warn!(error = %e, "app version persist failed");
+                    }
+                }
+            }
+        })
+        .await;
+    }
+}
+
+/// Poll interval for the exact-traffic (LAN/WAN split) poller.
+const SCOPE_POLL_MS: u64 = 15_000;
+
+/// While the elevated ETW session runs, diff its cumulative per-pid/per-host
+/// snapshot between polls, classify every remote host as LAN or WAN
+/// ([`dc_core::ip_scope`]), and persist per-minute exact rows so the Traffic
+/// page can draw the split even after the session is gone.
+async fn scope_traffic_poller(
+    app_tx: mpsc::Sender<Vec<AppTrafficRow>>,
+    tick_rx: watch::Receiver<Arc<Tick>>,
+) {
+    use crate::traffic::read_snapshot;
+
+    // Previous cumulative snapshot (per pid → per host → [sent, recv]).
+    let mut prev: Option<dc_core::TrafficSnapshot> = None;
+    // (app basename, scope) → bytes accumulated in the current minute.
+    let mut accum: HashMap<(String, TrafficScope), u64> = HashMap::new();
+    let mut current_minute = 0i64;
+
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(SCOPE_POLL_MS)).await;
+        let Some(snap) = read_snapshot() else {
+            prev = None;
+            continue;
+        };
+        let alive = (0..15_000).contains(&(now_ms() - snap.updated_ms));
+        if !alive {
+            prev = None;
+            continue;
+        }
+        // A restarted helper resets the cumulative totals: drop the baseline.
+        if prev
+            .as_ref()
+            .is_some_and(|p| p.session_start_ms != snap.session_start_ms)
+        {
+            prev = None;
+        }
+
+        let now_minute = now_ms() / 60_000;
+        if current_minute == 0 {
+            current_minute = now_minute;
+        }
+
+        if let Some(prev_snap) = &prev {
+            // pid → app basename from the latest process table.
+            let tick = tick_rx.borrow().clone();
+            let mut pid_app: HashMap<u32, &str> = HashMap::new();
+            for p in tick.processes.iter() {
+                let base = p
+                    .path
+                    .as_deref()
+                    .and_then(|path| path.rsplit(['\\', '/']).next())
+                    .unwrap_or(&p.name);
+                pid_app.entry(p.pid).or_insert(base);
+            }
+            let kernel = "System (kernel)";
+
+            for (pid_str, t) in &snap.processes {
+                let Ok(pid) = pid_str.parse::<u32>() else {
+                    continue;
+                };
+                let Some(prev_t) = prev_snap.processes.get(pid_str) else {
+                    continue;
+                };
+                let app = pid_app
+                    .get(&pid)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| kernel.to_string());
+                for (ip, &[sent, recv]) in &t.hosts {
+                    let Some(&[prev_sent, prev_recv]) = prev_t.hosts.get(ip) else {
+                        continue;
+                    };
+                    let delta = sent.saturating_sub(prev_sent) + recv.saturating_sub(prev_recv);
+                    if delta == 0 {
+                        continue;
+                    }
+                    let scope = ip_scope(ip);
+                    if scope == TrafficScope::Total {
+                        // Not classifiable (shouldn't happen for parsed IPs).
+                        continue;
+                    }
+                    *accum.entry((app.clone(), scope)).or_insert(0) += delta;
+                }
+            }
+        }
+        prev = Some(snap);
+
+        // Minute roll: flush the accumulated exact rows.
+        if now_minute != current_minute {
+            if !accum.is_empty() {
+                let rows: Vec<AppTrafficRow> = accum
+                    .drain()
+                    .map(|((app, scope), bytes)| AppTrafficRow {
+                        ts_minute: current_minute,
+                        app,
+                        bytes,
+                        scope,
+                    })
+                    .collect();
+                let _ = app_tx.send(rows).await;
+            }
+            current_minute = now_minute;
+        }
     }
 }
 

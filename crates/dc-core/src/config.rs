@@ -23,6 +23,9 @@ pub struct LanSettings {
     pub scan_interval_min: u32,
     /// Alert when a MAC address never seen before appears.
     pub alert_new_devices: bool,
+    /// Alert when a gateway IP starts resolving to a different MAC — the
+    /// classic ARP-spoofing signature.
+    pub alert_arp_spoofing: bool,
 }
 
 impl Default for LanSettings {
@@ -31,6 +34,7 @@ impl Default for LanSettings {
             enabled: true,
             scan_interval_min: 10,
             alert_new_devices: true,
+            alert_arp_spoofing: true,
         }
     }
 }
@@ -60,6 +64,14 @@ pub struct AlertSettings {
     pub hog_sustained_secs: u64,
     /// Per-app estimated bytes per calendar day; 0 disables.
     pub daily_quota_bytes: u64,
+    /// Alert when a tracked application's file version changes.
+    pub version_changes: bool,
+    /// Alert when the system proxy configuration changes.
+    pub proxy_changes: bool,
+    /// Alert when an adapter's DNS servers change.
+    pub dns_changes: bool,
+    /// Alert on established Remote Desktop (port 3389) sessions.
+    pub rdp_detection: bool,
 }
 
 impl Default for AlertSettings {
@@ -77,6 +89,10 @@ impl Default for AlertSettings {
             hog_rate_bps: 10_000_000,
             hog_sustained_secs: 30,
             daily_quota_bytes: 0,
+            version_changes: true,
+            proxy_changes: true,
+            dns_changes: true,
+            rdp_detection: true,
         }
     }
 }

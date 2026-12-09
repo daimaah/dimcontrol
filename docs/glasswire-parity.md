@@ -84,8 +84,8 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 | Traffic graph (down/up over time) | History chart has net.rx/net.tx as separate metrics | Partial |
 | Alert shields on the graph | — | Gap |
 | World map | Map page (ETW session only) | Partial |
-| Per-app traffic totals + graph filter | Usage page (session-only ETW totals) | Partial |
-| WAN vs LAN traffic split | — (private-range classification missing) | Gap |
+| Per-app traffic totals + graph filter | Traffic page (persisted per-minute, estimate + exact) | **Done** |
+| WAN vs LAN traffic split | Traffic page Exact mode (ETW rows classified RFC1918/ULA/link-local vs routed) | **Done** (while ETW session runs) |
 | Per-app firewall block/allow, persistent | Firewall page (WFP, 4 ALE layers) | **Done** |
 | Firewall ask mode | — | Gap (notification with quick block) |
 | Firewall profiles | — | Gap |
@@ -96,14 +96,14 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 | Day-grouped events feed | Events page | **Done** |
 | First network activity | new-connection | **Done** |
 | Device list monitor | new-device | **Done** |
-| Application info monitor (version change) | — | Gap |
+| Application info monitor (version change) | app-version-change (persisted baseline, catches updates while closed) | **Done** |
 | System file monitor | hosts-file changes only | Partial |
-| ARP spoofing detection | — (Things scans already see the gateway MAC) | Gap |
-| RDP detection | — | Gap |
-| Proxy settings monitor | — | Gap |
-| DNS server settings monitor | — | Gap |
+| ARP spoofing detection | arp-spoof (gateway IP→MAC diff between Things scans, critical) | **Done** |
+| RDP detection | rdp (established :3389 sessions, deduped per host) | **Done** |
+| Proxy settings monitor | proxy-change (WinINET registry state diff) | **Done** |
+| DNS server settings monitor | dns-change (per-adapter server state diff) | **Done** |
 | Internet access monitor | connection alerts overlap | Partial |
-| While you were away digest | — | Gap |
+| While you were away digest | Events-page banner (events since last visit) | **Done** |
 | Suspicious hosts monitor | — | Gap (heuristic; low priority) |
 | Data Plan (machine quota, period, excl. LAN) | per-app daily quota only | Partial |
 | Things device list | Things page | **Done** |
@@ -123,12 +123,22 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 2. Firewall event feed (already queued): WFP blocked-connection events in
    the Events stream + Firewall page activity.
 
-**Week 2 — security monitors (engine + Events)**
-3. Application info monitor: alert when a seen app's file version changes.
-4. Proxy + DNS settings monitors (registry watches on WinINET + NIC DNS).
-5. RDP detection (inbound :3389 connection alert).
-6. ARP spoofing detection (gateway MAC change between Things scans).
-7. While-you-were-away digest (one summary event after pause/standby).
+**Week 2 — security monitors (engine + Events)** — shipped
+3. ✅ Application info monitor: alert when a seen app's file version changes
+   (exes→version baseline persisted in `app_versions`; the watcher polls
+   first-seen paths and re-checks the cache round-robin from a dedicated
+   thread, so a hung file/FFI read never stalls the sampler).
+4. ✅ Proxy + DNS settings monitors (WinINET registry state + per-adapter
+   DNS servers, canonicalized and diffed with a 60 s per-monitor cooldown).
+5. ✅ RDP detection (established local :3389 TCP sessions, deduped per
+   remote host).
+6. ✅ ARP spoofing detection (gateway IP→MAC diff between Things scans,
+   Critical).
+7. ✅ While-you-were-away digest (Events-page banner counting events since
+   the last visit; marker stored in the meta kv table).
+8. ✅ (bonus, week-1 remainder) Traffic WAN/LAN split: exact ETW rows
+   classified per remote host and persisted with a `scope` column;
+   Estimate/Exact switch on the Traffic page.
 
 **Week 3 — enrichment**
 8. VirusTotal reputation: opt-in API key, hash-only lookups (no uploads),

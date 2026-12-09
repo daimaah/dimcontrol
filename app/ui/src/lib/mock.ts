@@ -39,11 +39,16 @@ const mockSettings: Settings = {
     hogRateBps: 10_000_000,
     hogSustainedSecs: 30,
     dailyQuotaBytes: 0,
+    versionChanges: true,
+    proxyChanges: true,
+    dnsChanges: true,
+    rdpDetection: true,
   },
   lan: {
     enabled: true,
     scanIntervalMin: 10,
     alertNewDevices: true,
+    alertArpSpoofing: true,
   },
 };
 

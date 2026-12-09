@@ -135,6 +135,75 @@ pub async fn events_ack(state: State<'_, AppState>, id: Option<u64>) -> Result<(
     .map_err(|e| e.to_string())?
 }
 
+/// Meta key marking the last time the user looked at the Events page.
+const EVENTS_VIEWED_KEY: &str = "events_viewed_ms";
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwayDigest {
+    /// Timestamp the digest starts from (the previous "viewed" marker).
+    pub since_ms: i64,
+    /// Events since that timestamp, summed across kinds.
+    pub total: u64,
+    /// Per-kind counts (kebab-case kind, count), largest first.
+    pub by_kind: Vec<(String, u64)>,
+}
+
+/// While-you-were-away digest: events since the last time the Events page
+/// was opened. With `advance`, the marker moves to now (the Events page
+/// mount); other surfaces pass false so peeking doesn't clear the banner.
+#[tauri::command]
+pub async fn events_digest(
+    state: State<'_, AppState>,
+    advance: Option<bool>,
+) -> Result<AwayDigest, String> {
+    let store = state.store.clone();
+    let advance = advance.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = store
+            .lock()
+            .map_err(|_| "event store unavailable".to_string())?;
+        let since = guard
+            .meta_get(EVENTS_VIEWED_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        let by_kind = guard
+            .events_digest_since(since)
+            .map_err(|e| format!("digest: {e}"))?;
+        let mut rows: Vec<(String, u64)> = by_kind
+            .into_iter()
+            .map(|(kind, n)| {
+                let key = serde_json::to_string(&kind)
+                    .unwrap_or_else(|_| "\"resource\"".into())
+                    .trim_matches('"')
+                    .to_string();
+                (key, n)
+            })
+            .collect();
+        rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let total = rows.iter().map(|(_, n)| n).sum();
+        if advance {
+            let _ = guard.meta_set(EVENTS_VIEWED_KEY, &now_ms().to_string());
+        }
+        Ok(AwayDigest {
+            since_ms: since,
+            total,
+            by_kind: rows,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn settings_get(state: State<AppState>) -> Settings {
     state.settings.read().map(|s| s.clone()).unwrap_or_default()

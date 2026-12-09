@@ -13,6 +13,7 @@ pub mod pdh;
 pub mod process_net;
 pub mod process_priority;
 pub mod sampler;
+pub mod security;
 pub mod system;
 pub mod temps;
 

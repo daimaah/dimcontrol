@@ -17,7 +17,7 @@ pub mod traffic;
 pub use config::{AlertSettings, LanSettings, Settings};
 pub use events::{AlertEvent, AlertKind, Severity};
 pub use firewall::{FirewallRule, RuleFile, RULE_FILE_VERSION};
-pub use history::{AppTrafficRow, MinuteRow, Point, SeriesResponse};
+pub use history::{ip_scope, AppTrafficRow, MinuteRow, Point, SeriesResponse, TrafficScope};
 pub use lan::LanDevice;
 pub use metrics::{gpu_key, temp_key, MetricDef, MetricUnit, METRICS};
 pub use process::{

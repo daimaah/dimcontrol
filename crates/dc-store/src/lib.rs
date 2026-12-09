@@ -2,10 +2,20 @@
 
 use dc_core::{
     AlertEvent, AlertKind, AppTrafficRow, FirewallRule, LanDevice, MinuteRow, Point, PriorityClass,
-    PriorityRule, Severity, WhitelistEntry,
+    PriorityRule, Severity, TrafficScope, WhitelistEntry,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
+
+/// SQL `IN (...)` list over the scope column; an empty slice matches nothing
+/// (callers pass at least one scope).
+fn scope_in_sql(scopes: &[TrafficScope]) -> String {
+    scopes
+        .iter()
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS samples (
@@ -57,10 +67,20 @@ CREATE TABLE IF NOT EXISTS lan_devices (
 CREATE TABLE IF NOT EXISTS app_traffic (
     minute INTEGER NOT NULL,
     app    TEXT NOT NULL,
+    scope  TEXT NOT NULL DEFAULT 'total',
     bytes  INTEGER NOT NULL,
-    PRIMARY KEY (minute, app)
+    PRIMARY KEY (minute, app, scope)
 );
 CREATE INDEX IF NOT EXISTS idx_app_traffic_app ON app_traffic(app, minute);
+CREATE TABLE IF NOT EXISTS app_versions (
+    app_path   TEXT PRIMARY KEY,
+    version    TEXT NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 ";
 
 pub struct Store {
@@ -117,7 +137,40 @@ impl Store {
         // Migration for databases created before the app_path column existed.
         // Errors are ignored: a duplicate-column error simply means it is done.
         let _ = conn.execute_batch("ALTER TABLE events ADD COLUMN app_path TEXT;");
+        Self::migrate_app_traffic_scope(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Rebuild an `app_traffic` table created before the `scope` column
+    /// existed (PK was `(minute, app)`): copy existing rows through as
+    /// `total` rows and recreate the index. Fresh databases already have the
+    /// new shape and skip all of this.
+    fn migrate_app_traffic_scope(conn: &Connection) -> rusqlite::Result<()> {
+        let has_scope = conn
+            .prepare("SELECT 1 FROM pragma_table_info('app_traffic') WHERE name = 'scope'")?
+            .exists([])?;
+        if has_scope {
+            return Ok(());
+        }
+        conn.execute_batch(
+            "
+            BEGIN;
+            ALTER TABLE app_traffic RENAME TO app_traffic_old;
+            DROP INDEX IF EXISTS idx_app_traffic_app;
+            COMMIT;
+            ",
+        )?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(
+            "
+            BEGIN;
+            INSERT OR REPLACE INTO app_traffic (minute, app, scope, bytes)
+                SELECT minute, app, 'total', bytes FROM app_traffic_old;
+            DROP TABLE app_traffic_old;
+            COMMIT;
+            ",
+        )?;
+        Ok(())
     }
 
     /// Insert a flush of minute aggregates. Rows are keyed by (minute, metric)
@@ -168,8 +221,12 @@ impl Store {
         let samples = self
             .conn
             .execute("DELETE FROM samples WHERE ts < ?1", params![cutoff])?;
-        // Per-app traffic minutes share the retention window.
-        let traffic_cutoff = cutoff / 60_000 * 60_000;
+        // Per-app traffic minutes share the retention window. The stored
+        // unit is epoch MINUTES — cutoff is ms, so convert properly. (The
+        // ms-vs-minutes slip here once wiped every traffic row on every
+        // prune — regression-tested below with RECENT rows that must
+        // survive.)
+        let traffic_cutoff = cutoff / 60_000;
         let _ = self.conn.execute(
             "DELETE FROM app_traffic WHERE minute < ?1",
             params![traffic_cutoff],
@@ -186,20 +243,27 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO app_traffic (minute, app, bytes) VALUES (?1, ?2, ?3)",
+                "INSERT OR REPLACE INTO app_traffic (minute, app, scope, bytes) VALUES (?1, ?2, ?3, ?4)",
             )?;
             for r in rows {
-                stmt.execute(params![r.ts_minute, r.app, r.bytes as i64])?;
+                stmt.execute(params![
+                    r.ts_minute,
+                    r.app,
+                    r.scope.as_str(),
+                    r.bytes as i64
+                ])?;
             }
         }
         tx.commit()
     }
 
     /// Per-app traffic summed into buckets of `step_minutes`, optionally
-    /// filtered to one app. Returns (minute_boundary_ms, bytes).
+    /// filtered to one app and one scope set. Returns
+    /// (minute_boundary_ms, bytes).
     pub fn traffic_series(
         &self,
         app: Option<&str>,
+        scopes: &[TrafficScope],
         from_ms: i64,
         to_ms: i64,
         step_minutes: i64,
@@ -207,12 +271,15 @@ impl Store {
         let step = step_minutes.max(1);
         let from_minute = from_ms / 60_000;
         let to_minute = to_ms / 60_000;
-        let mut stmt = self.conn.prepare_cached(
+        let scope_sql = scope_in_sql(scopes);
+        let sql = format!(
             "SELECT (minute / ?1) * ?1 AS b, SUM(bytes)
              FROM app_traffic WHERE minute BETWEEN ?2 AND ?3
              AND (?4 IS NULL OR app = ?4)
-             GROUP BY b ORDER BY b",
-        )?;
+             AND scope IN ({scope_sql})
+             GROUP BY b ORDER BY b"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![step, from_minute, to_minute, app], |row| {
             let b: i64 = row.get(0)?;
             let bytes: i64 = row.get(1)?;
@@ -221,18 +288,22 @@ impl Store {
         rows.collect()
     }
 
-    /// Top apps by estimated bytes in the range.
+    /// Top apps by estimated bytes in the range, restricted to `scopes`.
     pub fn traffic_apps(
         &self,
+        scopes: &[TrafficScope],
         from_ms: i64,
         to_ms: i64,
         limit: u32,
     ) -> rusqlite::Result<Vec<(String, i64)>> {
-        let mut stmt = self.conn.prepare_cached(
+        let scope_sql = scope_in_sql(scopes);
+        let sql = format!(
             "SELECT app, SUM(bytes) AS total FROM app_traffic
              WHERE minute BETWEEN ?1 AND ?2
-             GROUP BY app ORDER BY total DESC LIMIT ?3",
-        )?;
+             AND scope IN ({scope_sql})
+             GROUP BY app ORDER BY total DESC LIMIT ?3"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(
             params![from_ms / 60_000, to_ms / 60_000, limit.max(1)],
             |row| {
@@ -430,6 +501,67 @@ impl Store {
     pub fn seen_apps_all(&self) -> rusqlite::Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached("SELECT app_path FROM seen_apps")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    /// Record the last file version seen for an executable (idempotent
+    /// upsert) — the version-change monitor's cross-restart baseline.
+    pub fn app_version_set(
+        &self,
+        app_path: &str,
+        version: &str,
+        updated_ms: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_versions (app_path, version, updated_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(app_path) DO UPDATE SET version = excluded.version, updated_ms = excluded.updated_ms",
+            params![app_path.to_lowercase(), version, updated_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Every tracked executable's last seen version.
+    pub fn app_versions_all(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT app_path, version FROM app_versions")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect()
+    }
+
+    /// Small key/value store (the "events viewed" marker and future flags).
+    pub fn meta_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn meta_get(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+    }
+
+    /// Per-kind event counts since an epoch-ms cutoff — the
+    /// while-you-were-away digest.
+    pub fn events_digest_since(&self, since_ms: i64) -> rusqlite::Result<Vec<(AlertKind, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT kind, COUNT(*) FROM events WHERE ts > ?1 GROUP BY kind")?;
+        let rows = stmt.query_map(params![since_ms], |row| {
+            let kind = kind_from_str(&row.get::<_, String>(0)?);
+            let count = row.get::<_, i64>(1)? as u64;
+            Ok((kind, count))
+        })?;
         rows.collect()
     }
 
@@ -703,53 +835,212 @@ mod tests {
         let s = store();
         let base = 1_700_000_040_000; // not minute-aligned
         let minute0 = base / 60_000; // 28333334 — the stored unit
+        let total = TrafficScope::Total;
         let rows = vec![
             AppTrafficRow {
                 ts_minute: minute0,
                 app: "chrome.exe".into(),
                 bytes: 1000,
+                scope: total,
             },
             AppTrafficRow {
                 ts_minute: minute0,
                 app: "steam.exe".into(),
                 bytes: 500,
+                scope: total,
             },
             AppTrafficRow {
                 ts_minute: minute0 + 1,
                 app: "chrome.exe".into(),
                 bytes: 2500,
+                scope: total,
             },
         ];
         s.insert_app_traffic(&rows).unwrap();
         s.insert_app_traffic(&rows).unwrap(); // idempotent
 
         // Two 1-minute rows bucketed to one 120 s step: 4000 total.
-        let pts = s.traffic_series(None, base, base + 120_000, 2).unwrap();
+        let pts = s
+            .traffic_series(None, &[total], base, base + 120_000, 2)
+            .unwrap();
         assert_eq!(pts.len(), 1);
         assert_eq!(pts[0], (minute0 * 60_000, 4000));
 
         // Filtered to one app.
         let pts = s
-            .traffic_series(Some("chrome.exe"), base, base + 120_000, 1)
+            .traffic_series(Some("chrome.exe"), &[total], base, base + 120_000, 1)
             .unwrap();
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[1].1, 2500);
 
-        let apps = s.traffic_apps(base, base + 120_000, 10).unwrap();
+        let apps = s.traffic_apps(&[total], base, base + 120_000, 10).unwrap();
         assert_eq!(apps[0], ("chrome.exe".into(), 3500));
         assert_eq!(apps[1], ("steam.exe".into(), 500));
 
-        // Old rows fall out of the retention window.
+        // Old rows fall out of the retention window; RECENT rows must
+        // survive. (The ms-vs-minutes slip in prune's traffic cutoff once
+        // deleted every traffic row on every prune — this assertion is the
+        // regression guard.)
+        let recent_minute = now_ms() / 60_000 - 5;
         let old_minute = (now_ms() - 90 * 86_400_000) / 60_000;
-        s.insert_app_traffic(&[AppTrafficRow {
-            ts_minute: old_minute,
-            app: "old.exe".into(),
-            bytes: 1,
-        }])
+        s.insert_app_traffic(&[
+            AppTrafficRow {
+                ts_minute: recent_minute,
+                app: "keeper.exe".into(),
+                bytes: 999,
+                scope: total,
+            },
+            AppTrafficRow {
+                ts_minute: old_minute,
+                app: "old.exe".into(),
+                bytes: 1,
+                scope: total,
+            },
+        ])
         .unwrap();
         s.prune(30).unwrap();
-        let apps = s.traffic_apps(old_minute * 60_000, now_ms(), 10).unwrap();
+        let apps = s.traffic_apps(&[total], 0, now_ms(), 10).unwrap();
+        assert_eq!(
+            apps.first().map(|(a, _)| a.as_str()),
+            Some("keeper.exe"),
+            "prune must keep recent traffic rows"
+        );
         assert!(apps.iter().all(|(a, _)| a != "old.exe"));
+    }
+
+    #[test]
+    fn traffic_scopes_stay_separate() {
+        let s = store();
+        let minute = (now_ms() / 60_000) - 10;
+        let mk = |app: &str, scope: TrafficScope, bytes: u64| AppTrafficRow {
+            ts_minute: minute,
+            app: app.into(),
+            bytes,
+            scope,
+        };
+        s.insert_app_traffic(&[
+            mk("chrome.exe", TrafficScope::Total, 10_000),
+            mk("chrome.exe", TrafficScope::Lan, 2_000),
+            mk("chrome.exe", TrafficScope::Wan, 8_000),
+        ])
+        .unwrap();
+
+        // The estimate view only sees total rows.
+        let pts = s
+            .traffic_series(None, &[TrafficScope::Total], minute * 60_000, now_ms(), 60)
+            .unwrap();
+        assert_eq!(pts.len(), 1);
+        assert_eq!(pts[0].1, 10_000);
+
+        // The exact view sees lan + wan but not the estimate.
+        let pts = s
+            .traffic_series(
+                None,
+                &[TrafficScope::Lan, TrafficScope::Wan],
+                minute * 60_000,
+                now_ms(),
+                60,
+            )
+            .unwrap();
+        assert_eq!(pts.len(), 1);
+        assert_eq!(pts[0].1, 10_000);
+
+        let apps = s
+            .traffic_apps(&[TrafficScope::Lan], minute * 60_000, now_ms(), 10)
+            .unwrap();
+        assert_eq!(apps, vec![("chrome.exe".into(), 2_000)]);
+    }
+
+    /// The on-disk shape this migration upgrades: app_traffic without the
+    /// scope column, holding real rows.
+    #[test]
+    fn app_traffic_scope_migration_preserves_rows() {
+        let dir = std::env::temp_dir().join("dc-store-test-scope-migration");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("history.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE app_traffic (
+                    minute INTEGER NOT NULL,
+                    app    TEXT NOT NULL,
+                    bytes  INTEGER NOT NULL,
+                    PRIMARY KEY (minute, app)
+                );
+                CREATE INDEX idx_app_traffic_app ON app_traffic(app, minute);
+                INSERT INTO app_traffic (minute, app, bytes) VALUES (12345, 'old.exe', 777);
+                ",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        // The old row came through as a total-scope row...
+        let pts = s
+            .traffic_series(Some("old.exe"), &[TrafficScope::Total], 0, now_ms(), 1)
+            .unwrap();
+        assert_eq!(pts, vec![(12345 * 60_000, 777)]);
+        // ...and new scope rows can now coexist with it.
+        s.insert_app_traffic(&[AppTrafficRow {
+            ts_minute: 12345,
+            app: "old.exe".into(),
+            bytes: 3,
+            scope: TrafficScope::Lan,
+        }])
+        .unwrap();
+        let pts = s
+            .traffic_series(Some("old.exe"), &[TrafficScope::Lan], 0, now_ms(), 1)
+            .unwrap();
+        assert_eq!(pts, vec![(12345 * 60_000, 3)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn app_versions_upsert_and_meta_roundtrip() {
+        let s = store();
+        s.app_version_set(r"C:\Apps\chrome.exe", "120.0", 100)
+            .unwrap();
+        s.app_version_set(r"c:\apps\chrome.exe", "121.0", 200)
+            .unwrap(); // same lowercase key
+        s.app_version_set(r"C:\Apps\steam.exe", "3.0", 300).unwrap();
+        let all = s.app_versions_all().unwrap();
+        assert_eq!(all.len(), 2);
+
+        assert!(s.meta_get("missing").unwrap().is_none());
+        s.meta_set("events_viewed_ms", "1000").unwrap();
+        s.meta_set("events_viewed_ms", "2000").unwrap();
+        assert_eq!(
+            s.meta_get("events_viewed_ms").unwrap().as_deref(),
+            Some("2000")
+        );
+    }
+
+    #[test]
+    fn events_digest_counts_by_kind() {
+        let s = store();
+        let mk = |kind: AlertKind, ts: i64| AlertEvent {
+            id: 0,
+            timestamp_ms: ts,
+            kind,
+            severity: Severity::Info,
+            title: "t".into(),
+            message: "m".into(),
+            acknowledged: false,
+            app_path: None,
+        };
+        s.insert_event(&mk(AlertKind::Firewall, 500)).unwrap();
+        s.insert_event(&mk(AlertKind::Firewall, 600)).unwrap();
+        s.insert_event(&mk(AlertKind::NewDevice, 700)).unwrap();
+        s.insert_event(&mk(AlertKind::NewDevice, 900)).unwrap();
+        s.insert_event(&mk(AlertKind::NewDevice, 1500)).unwrap();
+
+        let digest = s.events_digest_since(1000).unwrap();
+        assert_eq!(digest, vec![(AlertKind::NewDevice, 1)]);
+        let digest = s.events_digest_since(0).unwrap();
+        assert_eq!(digest.len(), 2);
+        assert!(digest.contains(&(AlertKind::Firewall, 2)));
+        assert!(digest.contains(&(AlertKind::NewDevice, 3)));
     }
 
     #[test]

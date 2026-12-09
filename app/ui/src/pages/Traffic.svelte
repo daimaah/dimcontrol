@@ -4,17 +4,20 @@
   import { onMount } from "svelte";
   import { cmd } from "../lib/bridge";
   import { fmtBytes, fmtBps, resolveColor, withAlpha } from "../lib/format";
-  import type { TrafficHistoryResponse } from "../lib/types";
+  import type { TrafficHistoryResponse, TrafficSource } from "../lib/types";
   import EmptyState from "../components/EmptyState.svelte";
 
   let rangeMs = $state(6 * 3_600_000);
   let appFilter = $state("");
+  let source = $state<TrafficSource>("estimate");
   let data = $state<TrafficHistoryResponse | null>(null);
   let loading = $state(false);
   let error = $state("");
 
   let container: HTMLDivElement | null = $state(null);
   let plot: uPlot | null = null;
+  /** Series count the current plot instance was built with. */
+  let plotSeries = 0;
 
   const ranges: { label: string; ms: number }[] = [
     { label: "1h", ms: 3_600_000 },
@@ -33,8 +36,8 @@
         app: appFilter === "" ? null : appFilter,
         fromMs: to - rangeMs,
         toMs: to,
+        source,
       });
-      renderPlot();
     } catch (e) {
       error = String(e);
     } finally {
@@ -42,14 +45,53 @@
     }
   }
 
+  // Rendering reacts to both the data and the chart container: the container
+  // only exists after the data-present branch mounts, so a direct call from
+  // load() would run while container is still null (graph blank until the
+  // next refresh).
+  $effect(() => {
+    if (data && container) renderPlot();
+  });
+
   function renderPlot(): void {
     const box = container;
     const resp = data;
     if (!box || !resp) return;
-    const points = resp.series.points;
+
+    // Estimate mode: one series. Exact mode: WAN + LAN curves.
+    const exact = source === "exact";
+    const seriesList: { label: string; stroke: string; fill: string; points: number[] }[] = exact
+      ? [
+          {
+            label: "WAN",
+            stroke: resolveColor("var(--accent)"),
+            fill: withAlpha("var(--accent)", 0.25),
+            points: resp.wan?.points.map((p) => p.value) ?? [],
+          },
+          {
+            label: "LAN",
+            stroke: resolveColor("var(--green)"),
+            fill: withAlpha("var(--green)", 0.25),
+            points: resp.lan?.points.map((p) => p.value) ?? [],
+          },
+        ]
+      : [
+          {
+            label: "Transfer rate",
+            stroke: resolveColor("var(--accent)"),
+            fill: withAlpha("var(--accent)", 0.25),
+            points: resp.series.points.map((p) => p.value),
+          },
+        ];
+    const times = exact
+      ? (resp.wan?.points.map((p) => p.tMs) ??
+        resp.lan?.points.map((p) => p.tMs) ??
+        [])
+      : resp.series.points.map((p) => p.tMs);
+
     const dataArr = [
-      points.map((p) => p.tMs),
-      points.map((p) => p.value),
+      times,
+      ...seriesList.map((s) => s.points),
     ] as uPlot.AlignedData;
 
     const axisStyle = () => ({
@@ -59,15 +101,21 @@
     });
     const fmtVal = (v: number) => (v < 1 ? "0 B/s" : fmtBps(v));
 
-    if (plot) {
+    if (plot && plotSeries === seriesList.length) {
       plot.setData(dataArr);
       return;
     }
+    // Source switches change the series count — rebuild.
+    if (plot) {
+      plot.destroy();
+      plot = null;
+    }
+    plotSeries = seriesList.length;
     const opts: uPlot.Options = {
       width: box.clientWidth || 800,
       height: 320,
       cursor: { x: true, y: false, points: { show: true } },
-      legend: { show: false },
+      legend: { show: exact },
       scales: { x: { time: true } },
       axes: [
         {
@@ -89,14 +137,14 @@
       ],
       series: [
         {},
-        {
-          label: "Transfer rate",
-          stroke: resolveColor("var(--accent)"),
+        ...seriesList.map((s) => ({
+          label: s.label,
+          stroke: s.stroke,
           width: 1.5,
-          fill: withAlpha("var(--accent)", 0.25),
+          fill: s.fill,
           points: { show: false },
-          value: (_u, v) => fmtVal(v ?? 0),
-        },
+          value: (_u: unknown, v: number | null) => fmtVal(v ?? 0),
+        })),
       ],
     };
     plot = new uPlot(opts, dataArr, box);
@@ -109,6 +157,7 @@
   $effect(() => {
     void rangeMs;
     void appFilter;
+    void source;
     load();
     if (rangeMs <= 24 * 3_600_000) {
       const t = setInterval(load, 20_000);
@@ -130,9 +179,10 @@
 
 <h1 class="page-title">Traffic</h1>
 <p class="page-sub">
-  Per-application network traffic over time, estimated from IO counters
-  (combined directions, always on). For exact per-direction totals and
-  per-host breakdowns, start the ETW session on the Usage page.
+  Per-application network traffic over time. The estimate source records one
+  combined-direction sample per minute (always on); the exact source records
+  the ETW session's LAN/WAN split while it runs — start the session on the
+  Usage page.
 </p>
 
 <div class="flex-row" style="margin-bottom: 14px">
@@ -155,12 +205,34 @@
       >
     {/each}
   </div>
+  <div class="seg" role="group" aria-label="Data source">
+    <button
+      class="btn"
+      class:primary={source === "estimate"}
+      title="Always-on per-app IO-counter estimate (combined directions)"
+      onclick={() => (source = "estimate")}>Estimate</button
+    >
+    <button
+      class="btn"
+      class:primary={source === "exact"}
+      title="Exact per-direction bytes from the ETW session, split LAN vs WAN"
+      onclick={() => (source = "exact")}>Exact</button
+    >
+  </div>
   <span class="spacer"></span>
   {#if loading}<span class="faint">loading…</span>{/if}
   {#if error}<span style="color: var(--red); font-size: 12.5px">{error}</span>{/if}
 </div>
 
-{#if data && data.series.points.length > 0}
+{#if source === "exact" && data && !data.lan?.points.length && !data.wan?.points.length}
+  <div class="card">
+    <EmptyState icon="activity" title="No exact LAN/WAN history yet">
+      The exact split is recorded only while the elevated ETW session runs.
+      Start it from the Usage page — this view fills in minute by minute
+      afterwards and survives the session ending.
+    </EmptyState>
+  </div>
+{:else if data && (source === "estimate" ? data.series.points.length > 0 : (data.lan?.points.length ?? 0) + (data.wan?.points.length ?? 0) > 0)}
   <div class="card" bind:this={container}></div>
   <div class="card" style="margin-top: 14px; padding: 0">
     <table>
