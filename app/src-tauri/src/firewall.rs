@@ -346,6 +346,18 @@ pub fn firewall_set_block(
     app_path: String,
     blocked: bool,
 ) -> Result<FirewallStatus, String> {
+    apply_block_inner(&app, &state, &app_path, blocked)?;
+    Ok(build_status(&state))
+}
+
+/// The set-block flow without the IPC wrapper — shared by the command and
+/// the native-toast action handler.
+pub(crate) fn apply_block_inner(
+    app: &AppHandle,
+    state: &State<AppState>,
+    app_path: &str,
+    blocked: bool,
+) -> Result<(), String> {
     if app_path.trim().is_empty() {
         return Err("empty executable path".into());
     }
@@ -369,12 +381,12 @@ pub fn firewall_set_block(
             .lock()
             .map_err(|_| "history store unavailable".to_string())?;
         guard
-            .set_firewall_rule(&app_path, blocked, now_ms())
+            .set_firewall_rule(app_path, blocked, now_ms())
             .map_err(|e| format!("write rule: {e}"))?;
         let blocked_paths = guard
             .firewall_blocked_paths()
             .map_err(|e| format!("read rules: {e}"))?;
-        let rules_path = data_dir(&state).join("firewall-rules.json");
+        let rules_path = data_dir(state).join("firewall-rules.json");
         RuleFile::from_paths(&blocked_paths)
             .save(&rules_path)
             .map_err(|e| format!("write rules file: {e}"))?;
@@ -382,29 +394,29 @@ pub fn firewall_set_block(
 
     let helper = helper_path();
     if !helper.exists() {
-        revert_rule(&state, &app_path, prev);
+        revert_rule(state, app_path, prev);
         return Err("dimcontrol-firewall-helper.exe not found — build the full workspace".into());
     }
 
-    let rules_path = data_dir(&state).join("firewall-rules.json");
+    let rules_path = data_dir(state).join("firewall-rules.json");
     match run_elevated(&helper, &rules_path) {
         Ok(0) => {
-            update_blocked_set(&state);
-            record_rule_event(&app, &state, &app_path, blocked);
-            Ok(build_status(&state))
+            update_blocked_set(state);
+            record_rule_event(app, state, app_path, blocked);
+            Ok(())
         }
         Ok(2) => {
-            revert_rule(&state, &app_path, prev);
+            revert_rule(state, app_path, prev);
             Err("Administrator approval was declined — the rule was not applied".into())
         }
         Ok(code) => {
-            revert_rule(&state, &app_path, prev);
+            revert_rule(state, app_path, prev);
             let detail = read_result_error(&rules_path)
                 .unwrap_or_else(|| format!("helper exited with code {code}"));
             Err(format!("firewall apply failed: {detail}"))
         }
         Err(e) => {
-            revert_rule(&state, &app_path, prev);
+            revert_rule(state, app_path, prev);
             Err(e)
         }
     }
@@ -508,12 +520,16 @@ fn read_result_error(rules_path: &std::path::Path) -> Option<String> {
 /// and stays unblocked. (Blocking goes through the normal firewall rule.)
 #[tauri::command]
 pub fn ask_allow(state: State<AppState>, app_path: String) -> Result<(), String> {
+    ask_allow_inner(&state, &app_path)
+}
+
+pub(crate) fn ask_allow_inner(st: &AppState, app_path: &str) -> Result<(), String> {
     let path = app_path.trim().to_string();
     if path.is_empty() {
         return Err("empty executable path".into());
     }
     {
-        let store = state
+        let store = st
             .store
             .lock()
             .map_err(|_| "history store unavailable".to_string())?;
@@ -521,7 +537,7 @@ pub fn ask_allow(state: State<AppState>, app_path: String) -> Result<(), String>
             .ask_allow(&path, now_ms())
             .map_err(|e| format!("ask allow: {e}"))?;
     }
-    if let Ok(mut set) = state.ask_allowed.write() {
+    if let Ok(mut set) = st.ask_allowed.write() {
         set.insert(path.to_lowercase());
     }
     Ok(())

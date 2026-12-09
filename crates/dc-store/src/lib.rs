@@ -625,7 +625,11 @@ impl Store {
     /// Bulk-persist running executables as seen — the durable startup
     /// baseline. One transaction; rows already present are left untouched
     /// (their original first_seen stays).
-    pub fn seen_apps_insert_many(&self, app_paths: &[String], first_seen_ms: i64) -> rusqlite::Result<usize> {
+    pub fn seen_apps_insert_many(
+        &self,
+        app_paths: &[String],
+        first_seen_ms: i64,
+    ) -> rusqlite::Result<usize> {
         if app_paths.is_empty() {
             return Ok(0);
         }

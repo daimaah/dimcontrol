@@ -438,7 +438,22 @@ async fn forwarder(
             Some(ev) = async { alert_rx.recv().await } => {
                 let ev = persist_event(&app, store.clone(), ev).await;
                 let _ = app.emit("alert", &ev);
-                toast(&app, &ev);
+                if ev.kind == dc_core::AlertKind::AskBlock {
+                    // Asks must not be missed: native toast with Allow/Block
+                    // buttons, plus focus (visible window) or taskbar flash
+                    // (hidden window) so the in-app prompt gets seen.
+                    if snoozed_until(&app) <= now_ms() {
+                        crate::native_toast::ask(
+                            ev.app_path.clone().unwrap_or_default(),
+                            ev.id,
+                            ev.title.clone(),
+                            ev.message.clone(),
+                        );
+                        grab_attention(&app);
+                    }
+                } else {
+                    toast(&app, &ev);
+                }
             }
             else => break,
         }
@@ -517,6 +532,40 @@ pub(crate) fn snoozed_until(app: &AppHandle) -> i64 {
         })
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0)
+}
+
+/// Draw the user's eye to an ask: focus the window when it is visible,
+/// flash the taskbar button when it is hidden. Never force-shows — a
+/// hidden window keeps monitoring quietly until the user is ready.
+fn grab_attention(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let visible = win.is_visible().unwrap_or(false);
+    if visible {
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FlashWindowEx, FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG,
+        };
+        if let Ok(hwnd) = win.hwnd() {
+            // tauri's HWND is windows-0.62's type; ours is 0.58's. Both wrap
+            // the same raw handle.
+            let hwnd = windows::Win32::Foundation::HWND(hwnd.0);
+            let info = FLASHWINFO {
+                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                hwnd,
+                dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+                uCount: 0,
+                dwTimeout: 0,
+            };
+            let _ = unsafe { FlashWindowEx(&info) };
+        }
+    }
 }
 
 fn update_tray_tooltip(app: &AppHandle, snap: &dc_core::Snapshot) {

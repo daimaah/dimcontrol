@@ -7,6 +7,7 @@ mod firewall;
 mod geo;
 mod lan;
 mod monitor;
+mod native_toast;
 mod priority;
 mod startup;
 mod state;
@@ -89,6 +90,7 @@ fn main() {
             app.manage(app_state);
             priority::spawn_pinning(app.handle().clone());
             lan::spawn_scanner(app.handle().clone());
+            native_toast::spawn(app.handle().clone());
 
             if let Some(win) = app.get_webview_window("main") {
                 let start_minimized = app

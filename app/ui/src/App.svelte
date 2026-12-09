@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { cmd, initBridge } from "./lib/bridge";
+  import { cmd, initBridge, onEvent } from "./lib/bridge";
   import { ui, goto, type Page } from "./lib/stores.svelte";
   import Overview from "./pages/Overview.svelte";
   import Processes from "./pages/Processes.svelte";
@@ -73,6 +73,14 @@
   onMount(() => {
     initBridge().catch(console.error);
     startTrafficPolling();
+    onEvent<number>("ask-resolved", (evId) => {
+      // The native toast handled this ask — drop the in-app card and mark
+      // the event acknowledged in the local feed.
+      openAsks = openAsks.filter((a) => a.evId !== evId);
+      ui.events = ui.events.map((e) =>
+        e.id === evId ? { ...e, acknowledged: true } : e,
+      );
+    });
     return () => {
       unsubs.forEach((u) => u());
     };
