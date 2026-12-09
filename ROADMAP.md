@@ -60,12 +60,29 @@ open source.
 - [ ] Widgets for external screens.
 - [ ] Browser-extension alerts.
 
-## GlassWire-inspired additions
+## GlassWire parity (one-month push, docs/glasswire-parity.md)
 
-GlassWire overlaps DimControl in several places (per-app firewall = App
-Firewall, new-host alerts = connection alerts, remote monitoring = the planned
-DimControl Connect); its distinctive extras are network *accounting* and LAN
-*inventory*:
+GlassWire PREMIUM 4.x was walked end-to-end on the reference machine and a
+complete feature catalog + gap matrix lives in `docs/glasswire-parity.md`.
+What DimControl already covers: persistent per-app firewall (WFP), day-grouped
+events, first-network-activity + new-device + first-run alerts, Things with
+auto-scan, bandwidth hog/quota alerts. The ordered parity plan:
+
+- [ ] **Week 1 — per-app traffic history** (persist ETW/IO-counter bytes over
+      time; Traffic page: stacked down/up graph, per-app filter, WAN/LAN
+      split) and the **firewall event feed** (WFP blocked connections in
+      Events).
+- [ ] **Week 2 — security monitors**: app version-change alert, proxy and
+      DNS settings monitors, RDP detection, ARP spoofing detection (gateway
+      MAC change), while-you-were-away digest.
+- [ ] **Week 3 — enrichment**: VirusTotal hash reputation (opt-in key,
+      hash-only), mDNS/SSDP device fingerprinting for Things, firewall
+      profiles + rule cleanup + per-app sparklines, machine-wide Data Plan
+      quota (period + exclude LAN).
+- [ ] **Week 4 — ship**: installer + GitHub release, snooze notifications,
+      event shields on the history graph, Windows Event Log export.
+
+## Earlier GlassWire-inspired work (done)
 
 - [x] **Per-app bandwidth** — two tiers: an always-on IO-counter estimate
       (combined directions, no admin) and exact per-direction accounting via
@@ -73,7 +90,7 @@ DimControl Connect); its distinctive extras are network *accounting* and LAN
       user starts it from the Usage page.
 - [x] **Usage table** — GlassWire's app × host data-usage matrix, backed by
       the same ETW session (session-lifetime totals; persistent usage history
-      is a future extension).
+      is the Week 1 item above).
 - [x] **Things** — LAN device inventory: periodic ARP-table scans (passive
       reads plus a UDP-triggered sweep of the adapter's /24 — the kernel ARPs
       for on-link hosts even though nothing listens on the probe port, so no
@@ -93,6 +110,7 @@ DimControl Connect); its distinctive extras are network *accounting* and LAN
       session remain the authoritative source.
 - [ ] **Firewall event feed** — blocked connections surface in the Events
       stream (WFP filter observations), not just manual block/unblock.
+      (Folded into the Week 1 parity item above.)
 
 ## Non-goals
 
