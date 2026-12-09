@@ -87,7 +87,7 @@ GB amount, traffic type, **exclude local network traffic**), **VirusTotal**
 | Per-app traffic totals + graph filter | Traffic page (persisted per-minute, estimate + exact) | **Done** |
 | WAN vs LAN traffic split | Traffic page Exact mode (ETW rows classified RFC1918/ULA/link-local vs routed) | **Done** (while ETW session runs) |
 | Per-app firewall block/allow, persistent | Firewall page (WFP, 4 ALE layers) | **Done** |
-| Firewall ask mode | — | Gap (notification with quick block) |
+| Firewall ask mode | ask-block events + live Allow/Block prompt cards + Events-page buttons (Block = one UAC) | **Done** |
 | Firewall profiles | — | Gap (deferred — default-deny posture design) |
 | VirusTotal reputation column + events | vt_verdicts cache + Reputation column + flagged-file events (opt-in key, hash-only) | **Done** |
 | Per-app traffic sparkline in firewall table | 60-minute estimate sparkline per rule | **Done** |

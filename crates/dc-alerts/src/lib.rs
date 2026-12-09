@@ -61,6 +61,9 @@ pub struct AlertEngine {
     /// app layer (updated on every rule apply/remove). While an app is
     /// blocked, its visible connect attempts surface in the event feed.
     blocked_apps: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables allowed through a firewall ask prompt —
+    /// they never trigger asks again (firewall ask-mode).
+    ask_allowed: Arc<RwLock<HashSet<String>>>,
     hosts_rx: Option<mpsc::Receiver<(u64, i64)>>,
     _watcher: Option<notify::RecommendedWatcher>,
     seen_conns: HashSet<(String, String)>,
@@ -95,6 +98,14 @@ pub struct AlertEngine {
     dns_last_alert_ms: i64,
     /// Remote hosts with an established RDP session already reported.
     rdp_seen: HashSet<String>,
+    /// Apps already asked about this session (firewall ask-mode).
+    ask_seen: HashSet<String>,
+    /// Ask-mode baseline: executables already known when the engine was
+    /// constructed (loaded from the persisted first-run store). Apps that
+    /// appear afterwards ask on their first network activity; the first-run
+    /// rule recording an app must never race the ask away, so this is a
+    /// private snapshot rather than a live seen_apps read.
+    ask_baseline: HashSet<String>,
     /// Readings for THIS tick, set by the sampler via [`Self::set_security`].
     /// Taken (not borrowed) inside check so the rule methods can mutate.
     security: SecurityReadings,
@@ -107,13 +118,18 @@ impl AlertEngine {
         whitelist: Arc<RwLock<HashSet<String>>>,
         seen_apps: Arc<RwLock<HashSet<String>>>,
         blocked_apps: Arc<RwLock<HashSet<String>>>,
+        ask_allowed: Arc<RwLock<HashSet<String>>>,
     ) -> Self {
         let (hosts_rx, watcher) = hosts::spawn_watcher();
+        // Ask-mode baseline snapshot: anything known NOW is pre-existing and
+        // never asks; anything appearing afterwards does (first network use).
+        let ask_baseline = seen_apps.read().map(|s| s.clone()).unwrap_or_default();
         Self {
             settings,
             whitelist,
             seen_apps,
             blocked_apps,
+            ask_allowed,
             hosts_rx,
             _watcher: watcher,
             seen_conns: HashSet::new(),
@@ -139,6 +155,8 @@ impl AlertEngine {
             dns_baseline: None,
             dns_last_alert_ms: 0,
             rdp_seen: HashSet::new(),
+            ask_seen: HashSet::new(),
+            ask_baseline,
             security: SecurityReadings::default(),
             tick: 0,
         }
@@ -198,6 +216,14 @@ impl AlertEngine {
         }
         if cfg.new_connections {
             self.check_connections(procs, now_ms, &mut out);
+        }
+        // First-run baseline seeding runs unconditionally (the ask-mode and
+        // first-run rules both key off it), but only the first-run rule
+        // alerts. Ask-mode runs BEFORE first runs: a asked-about app is
+        // recorded as seen, suppressing the duplicate first-run notice.
+        self.seed_seen_apps(procs);
+        if cfg.ask_mode {
+            self.check_ask(procs, now_ms, &mut out);
         }
         if cfg.first_runs {
             self.check_first_runs(procs, now_ms, &mut out);
@@ -554,22 +580,9 @@ impl AlertEngine {
 
     /// First-run detection: alert once per executable path that was never
     /// seen running before (execution whitelist / first-seen baseline).
-    /// The first enabled tick silently adopts everything currently running,
-    /// so the existing population never alerts — only genuinely new
-    /// executables do.
+    /// The baseline seeds unconditionally on the first tick, so the
+    /// existing population never alerts — only genuinely new executables do.
     fn check_first_runs(&mut self, procs: &[ProcessInfo], now_ms: i64, out: &mut Vec<AlertEvent>) {
-        if !self.seen_apps_done {
-            if let Ok(mut seen) = self.seen_apps.write() {
-                for p in procs {
-                    if let Some(path) = &p.path {
-                        seen.insert(path.to_ascii_lowercase());
-                    }
-                }
-            }
-            self.seen_apps_done = true;
-            return;
-        }
-
         // An installer can legitimately spawn dozens of new executables at
         // once; record all of them, but don't flood the event stream.
         const MAX_ALERTS_PER_TICK: usize = 8;
@@ -602,6 +615,83 @@ impl AlertEngine {
                     Some(path.clone()),
                 ));
             }
+        }
+    }
+
+    /// Unconditional first-tick seeding of the seen-apps baseline (shared
+    /// by the first-run and ask-mode rules).
+    fn seed_seen_apps(&mut self, procs: &[ProcessInfo]) {
+        if self.seen_apps_done {
+            return;
+        }
+        if let Ok(mut seen) = self.seen_apps.write() {
+            for p in procs {
+                if let Some(path) = &p.path {
+                    seen.insert(path.to_ascii_lowercase());
+                }
+            }
+        }
+        self.seen_apps_done = true;
+    }
+
+    /// Firewall ask-mode: a brand-new executable (never seen running before)
+    /// that starts using the network gets ONE ask event with one-click
+    /// actions — Allow (never ask again) or Block (WFP rule + UAC). Known
+    /// apps, already-blocked apps and ask-allowed apps never ask.
+    fn check_ask(&mut self, procs: &[ProcessInfo], now_ms: i64, out: &mut Vec<AlertEvent>) {
+        // An installer spawning dozens of new network-active executables at
+        // once must not flood the feed (and the in-app prompts).
+        const MAX_ASKS_PER_TICK: usize = 8;
+        let mut asked = 0;
+        let blocked = self
+            .blocked_apps
+            .read()
+            .map(|b| b.clone())
+            .unwrap_or_default();
+        let allowed = self
+            .ask_allowed
+            .read()
+            .map(|a| a.clone())
+            .unwrap_or_default();
+        for p in procs {
+            if asked >= MAX_ASKS_PER_TICK {
+                break;
+            }
+            let Some(path) = &p.path else { continue };
+            let ident = path.to_ascii_lowercase();
+            if blocked.contains(&ident) || allowed.contains(&ident) {
+                continue;
+            }
+            if self.ask_baseline.contains(&ident) {
+                continue; // known before ask-mode — the default posture allows it
+            }
+            let network_active = p.net_bps > 0.0 || !p.connections.is_empty();
+            if !network_active {
+                continue;
+            }
+            if !self.ask_seen.insert(ident.clone()) {
+                continue; // asked about this app already this session
+            }
+            // The ask replaces the first-run notice for this app: record it
+            // as seen so first_runs doesn't fire a duplicate.
+            if let Ok(mut seen) = self.seen_apps.write() {
+                seen.insert(ident.clone());
+            }
+            asked += 1;
+            let name = display_name(&ident);
+            out.push(make_event(
+                now_ms,
+                AlertKind::AskBlock,
+                Severity::Warning,
+                "New app wants network access",
+                format!(
+                    "{name} is using the network for the first time. Allow it, or block it (blocking applies a firewall rule)."
+                ),
+                Some(path.clone()),
+            ));
+        }
+        if self.ask_seen.len() > CONNECTION_SEEN_CAP {
+            self.ask_seen.clear();
         }
     }
 
@@ -800,6 +890,7 @@ mod tests {
     fn engine() -> AlertEngine {
         AlertEngine::new(
             Arc::new(RwLock::new(Settings::default())),
+            Arc::new(RwLock::new(HashSet::new())),
             Arc::new(RwLock::new(HashSet::new())),
             Arc::new(RwLock::new(HashSet::new())),
             Arc::new(RwLock::new(HashSet::new())),
@@ -1035,6 +1126,7 @@ mod tests {
             Arc::new(RwLock::new(HashSet::new())),
             Arc::new(RwLock::new(HashSet::new())),
             Arc::new(RwLock::new(blocked)),
+            Arc::new(RwLock::new(HashSet::new())),
         );
         let s = snap(0.0, 0.0);
         let mut p = proc_at(r"C:\Tools\blocked.exe");
@@ -1182,6 +1274,99 @@ mod tests {
         assert!(
             events.iter().all(|ev| ev.kind != AlertKind::FirstRun),
             "first_runs=false must suppress first-run alerts"
+        );
+    }
+
+    fn ask_engine(allowed: HashSet<String>) -> AlertEngine {
+        let mut e = AlertEngine::new(
+            Arc::new(RwLock::new(Settings {
+                alerts: AlertSettings {
+                    ask_mode: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(allowed)),
+        );
+        let s = snap(0.0, 0.0);
+        // Baseline seeding tick (an empty process table: everything that
+        // shows up afterwards is genuinely new).
+        let _ = e.check(&s, &[], 1);
+        e
+    }
+
+    #[test]
+    fn ask_mode_fires_once_per_new_network_app() {
+        let mut e = ask_engine(HashSet::new());
+        let s = snap(0.0, 0.0);
+        let mut new_app = proc_at(r"C:\Tools\untracked.exe");
+        new_app.net_bps = 100.0;
+
+        let events = e.check(&s, std::slice::from_ref(&new_app), 2_000);
+        let asks: Vec<_> = events
+            .iter()
+            .filter(|ev| ev.kind == AlertKind::AskBlock)
+            .collect();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].severity, Severity::Warning);
+        assert_eq!(asks[0].app_path.as_deref(), Some(r"C:\Tools\untracked.exe"));
+        assert!(asks[0].message.contains("first time"));
+
+        // The ask REPLACES the first-run notice for the same app.
+        assert!(events.iter().all(|ev| ev.kind != AlertKind::FirstRun));
+
+        // Same app again: silent for the session.
+        assert!(e
+            .check(&s, std::slice::from_ref(&new_app), 3_000)
+            .iter()
+            .all(|ev| ev.kind != AlertKind::AskBlock));
+
+        // Toggle off (default settings): the same app now just gets the
+        // regular first-run notice — the default posture allows it.
+        let mut off = AlertEngine::new(
+            Arc::new(RwLock::new(Settings::default())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
+        );
+        let _ = off.check(&s, &[], 1);
+        let events = off.check(&s, std::slice::from_ref(&new_app), 10_000);
+        assert!(events.iter().all(|ev| ev.kind != AlertKind::AskBlock));
+    }
+
+    #[test]
+    fn ask_mode_skips_blocked_allowed_and_offline_apps() {
+        let blocked: HashSet<String> = [r"c:\tools\blockednew.exe".to_string()].into();
+        let allowed: HashSet<String> = [r"c:\tools\allowed.exe".to_string()].into();
+        let mut e = AlertEngine::new(
+            Arc::new(RwLock::new(Settings {
+                alerts: AlertSettings {
+                    ask_mode: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(blocked)),
+            Arc::new(RwLock::new(allowed)),
+        );
+        let s = snap(0.0, 0.0);
+        let _ = e.check(&s, &[], 1);
+
+        let mut blocked_p = proc_at(r"C:\Tools\blockednew.exe");
+        blocked_p.net_bps = 50.0;
+        let mut allowed_p = proc_at(r"C:\Tools\allowed.exe");
+        allowed_p.net_bps = 50.0;
+        let offline = proc_at(r"C:\Tools\offline.exe"); // no network activity
+        let events = e.check(&s, &[blocked_p, allowed_p, offline], 2_000);
+        assert!(
+            events.iter().all(|ev| ev.kind != AlertKind::AskBlock),
+            "blocked, ask-allowed and offline apps must never ask"
         );
     }
 

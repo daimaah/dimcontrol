@@ -163,6 +163,10 @@ pub struct AlertSettings {
     /// Mirror every alert into the classic Windows Event Log (Application,
     /// "DimControl" source) — GlassWire's "send to Windows Event Log".
     pub wel_export: bool,
+    /// Firewall ask-mode: when a brand-new executable starts using the
+    /// network, ask the user to allow or block it (a Warning event with
+    /// one-click actions) instead of only raising a first-run notice.
+    pub ask_mode: bool,
 }
 
 impl Default for AlertSettings {
@@ -185,6 +189,7 @@ impl Default for AlertSettings {
             dns_changes: true,
             rdp_detection: true,
             wel_export: false,
+            ask_mode: false,
         }
     }
 }

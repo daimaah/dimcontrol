@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS startup_whitelist (
     app_path  TEXT PRIMARY KEY,
     added_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ask_allowed (
+    app_path  TEXT PRIMARY KEY,
+    added_ms  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS seen_apps (
     app_path      TEXT PRIMARY KEY,
     first_seen_ms INTEGER NOT NULL
@@ -618,11 +622,58 @@ impl Store {
         Ok(())
     }
 
+    /// Bulk-persist running executables as seen — the durable startup
+    /// baseline. One transaction; rows already present are left untouched
+    /// (their original first_seen stays).
+    pub fn seen_apps_insert_many(&self, app_paths: &[String], first_seen_ms: i64) -> rusqlite::Result<usize> {
+        if app_paths.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut inserted = 0;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO seen_apps (app_path, first_seen_ms) VALUES (?1, ?2)",
+            )?;
+            for path in app_paths {
+                inserted += stmt.execute(params![path.to_lowercase(), first_seen_ms])?;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
     /// All known executables (lowercased) for seeding the in-memory baseline.
     pub fn seen_apps_all(&self) -> rusqlite::Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached("SELECT app_path FROM seen_apps")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect()
+    }
+
+    /// Allow-list an executable from a firewall ask prompt ("Allow" = this
+    /// app never asks again; blocking goes through the normal firewall rule).
+    pub fn ask_allow(&self, app_path: &str, added_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO ask_allowed (app_path, added_ms) VALUES (?1, ?2)",
+            params![app_path.to_lowercase(), added_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Ask-allowed executables (lowercased) for seeding the engine set.
+    pub fn ask_allowed_all(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT app_path FROM ask_allowed")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    pub fn ask_allow_remove(&self, app_path: &str) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM ask_allowed WHERE app_path = ?1",
+            params![app_path.to_lowercase()],
+        )
     }
 
     /// Record the last file version seen for an executable (idempotent

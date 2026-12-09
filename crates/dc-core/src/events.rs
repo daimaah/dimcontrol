@@ -30,6 +30,9 @@ pub enum AlertKind {
     DataPlan,
     /// A VirusTotal lookup flagged an executable (opt-in, hash-only).
     VirusTotal,
+    /// Firewall ask-mode: a brand-new app started using the network and is
+    /// neither blocked nor explicitly allowed — the user decides.
+    AskBlock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

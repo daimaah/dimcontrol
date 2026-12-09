@@ -20,6 +20,9 @@ pub struct AppState {
     /// Lowercased executables blocked by the app firewall — shared with the
     /// sampler's alert engine and updated by the firewall commands.
     pub blocked_apps: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables allowed through a firewall ask prompt — shared
+    /// with the sampler's alert engine and updated by the ask commands.
+    pub ask_allowed: Arc<RwLock<HashSet<String>>>,
     pub paused: Arc<AtomicBool>,
     pub store: Arc<Mutex<Store>>,
     pub tick_rx: watch::Receiver<Arc<Tick>>,
@@ -38,6 +41,31 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
         Store::open(&data_dir.join("history.db")).map_err(|e| format!("open history db: {e}"))?,
     ));
     let paused = Arc::new(AtomicBool::new(false));
+    {
+        // Durable first-run/ask baseline: persist everything currently
+        // running so a restart never re-alerts the existing population as
+        // "first runs" and ask-mode only asks about apps that appear
+        // afterwards. One sysinfo snapshot + one transaction at startup.
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let running: Vec<String> = sys
+            .processes()
+            .values()
+            .filter_map(|p| p.exe().map(|e| e.to_string_lossy().to_string()))
+            .filter(|p| !p.is_empty())
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        // Synchronous on purpose: the engine's baseline (loaded below) must
+        // already include the running population.
+        if let Ok(guard) = store.lock() {
+            if let Err(e) = guard.seen_apps_insert_many(&running, now) {
+                tracing::warn!(error = %e, "baseline persist failed");
+            }
+        }
+    }
     let startup_whitelist = {
         let entries = store
             .lock()
@@ -70,6 +98,16 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
             .unwrap_or_default();
         Arc::new(RwLock::new(paths.into_iter().collect::<HashSet<String>>()))
     };
+    // Firewall ask-mode allow-list (persisted "Allow" answers), shared
+    // with the alert engine.
+    let ask_allowed = {
+        let paths = store
+            .lock()
+            .map_err(|e| format!("open store: {e}"))?
+            .ask_allowed_all()
+            .unwrap_or_default();
+        Arc::new(RwLock::new(paths.into_iter().collect::<HashSet<String>>()))
+    };
     // Version-change monitor baseline: last seen file version per executable
     // (persisted), so an update that happened while DimControl was closed
     // still alerts on the next sweep.
@@ -96,6 +134,7 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
             startup_whitelist.clone(),
             seen_apps.clone(),
             blocked_apps.clone(),
+            ask_allowed.clone(),
             version_seed,
             paused.clone(),
             tick_tx,
@@ -155,6 +194,7 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
         settings,
         startup_whitelist,
         blocked_apps,
+        ask_allowed,
         paused,
         store,
         tick_rx,

@@ -145,7 +145,8 @@ export type AlertKind =
   | "rdp"
   | "arp-spoof"
   | "data-plan"
-  | "virustotal";
+  | "virustotal"
+  | "ask-block";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -204,6 +205,8 @@ export interface AlertSettings {
   rdpDetection: boolean;
   /** Mirror every alert into the Windows Event Log (Application). */
   welExport: boolean;
+  /** Ask to allow/block when a brand-new app uses the network. */
+  askMode: boolean;
 }
 
 export interface Settings {

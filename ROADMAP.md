@@ -103,9 +103,14 @@ auto-scan, bandwidth hog/quota alerts. The ordered parity plan:
       only, events keep flowing), alert shields on the History graph
       (severity-colored markers at event times), Windows Event Log export
       (Application log "DimControl" source; message-formatting entry
-      registered through one UAC prompt via the helper), and firewall
+      registered through one UAC prompt via the helper), firewall
       profiles (named blocked-set snapshots, apply = replace + one-UAC
-      reconcile).
+      reconcile), and **firewall ask-mode** (post-release): a brand-new
+      executable using the network raises an Allow/Block prompt (live
+      in-app cards + Events-page buttons); "Allow" persists an allow-list
+      entry, "Block" applies a WFP rule (one UAC); off restores the
+      default allow posture. Includes the durable first-run baseline fix
+      (restarts no longer re-alert the running population).
 
 ## Earlier GlassWire-inspired work (done)
 

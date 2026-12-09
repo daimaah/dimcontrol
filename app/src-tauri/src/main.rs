@@ -56,6 +56,7 @@ fn main() {
             firewall::firewall_profile_save,
             firewall::firewall_profile_apply,
             firewall::firewall_profile_delete,
+            firewall::ask_allow,
             commands::vt_status,
             commands::snooze_status,
             commands::snooze_set,

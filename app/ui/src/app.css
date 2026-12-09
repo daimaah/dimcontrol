@@ -839,6 +839,22 @@ th.num {
 
 /* ---------- toasts ---------- */
 
+.ask-stack {
+  position: fixed;
+  right: 18px;
+  top: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 60;
+  width: 340px;
+}
+
+.ask-card {
+  box-shadow: var(--shadow-2, 0 12px 32px rgba(0, 0, 0, 0.45));
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
 .toast-stack {
   position: fixed;
   right: 18px;

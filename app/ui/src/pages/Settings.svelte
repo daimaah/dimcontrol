@@ -360,6 +360,20 @@
       </div>
       <div class="setting-row">
         <div>
+          <div class="main">Firewall ask-mode</div>
+          <div class="setting-desc">
+            When a brand-new executable starts using the network, ask to
+            allow or block it instead of only raising a first-run notice.
+            Turning this off restores the default posture: apps are allowed
+            by default and only first-run notices fire; pending prompts
+            dismiss themselves and "Allow" answers keep working as an
+            allow-list.
+          </div>
+        </div>
+        <input type="checkbox" bind:checked={draft.alerts.askMode} />
+      </div>
+      <div class="setting-row">
+        <div>
           <div class="main">Windows Event Log export</div>
           <div class="setting-desc">
             Mirror every alert into the classic Windows Event Log

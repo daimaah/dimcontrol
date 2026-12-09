@@ -504,6 +504,29 @@ fn read_result_error(rules_path: &std::path::Path) -> Option<String> {
     v.get("error")?.as_str().map(|s| s.to_string())
 }
 
+/// Allow-list an executable from a firewall ask prompt: it never asks again
+/// and stays unblocked. (Blocking goes through the normal firewall rule.)
+#[tauri::command]
+pub fn ask_allow(state: State<AppState>, app_path: String) -> Result<(), String> {
+    let path = app_path.trim().to_string();
+    if path.is_empty() {
+        return Err("empty executable path".into());
+    }
+    {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "history store unavailable".to_string())?;
+        store
+            .ask_allow(&path, now_ms())
+            .map_err(|e| format!("ask allow: {e}"))?;
+    }
+    if let Ok(mut set) = state.ask_allowed.write() {
+        set.insert(path.to_lowercase());
+    }
+    Ok(())
+}
+
 /// Public wrapper for the waiting helper elevation — used by the WEL
 /// source-registration command (a fixed, argument-free helper mode).
 pub fn run_elevated_pub(helper: &std::path::Path, args: &str) -> Result<u32, String> {

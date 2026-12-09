@@ -77,6 +77,52 @@
       unsubs.forEach((u) => u());
     };
   });
+
+  // ---- Firewall ask-mode: live allow/block prompts ------------------------
+  // New ask-block alerts surface as a small card stack (top-right) while the
+  // window is open; the toast + Events page cover the closed case.
+  interface OpenAsk {
+    evId: number;
+    appPath: string;
+    appName: string;
+  }
+  let openAsks = $state<OpenAsk[]>([]);
+  let handledAskIds = new Set<number>();
+
+  $effect(() => {
+    const asksEnabled = ui.settings?.alerts.askMode ?? false;
+    if (!asksEnabled) {
+      // Ask-mode off = the default posture (allow): pending prompts dismiss.
+      openAsks = [];
+      return;
+    }
+    for (const ev of ui.events) {
+      if (ev.kind !== "ask-block" || handledAskIds.has(ev.id)) continue;
+      handledAskIds.add(ev.id);
+      openAsks = [
+        ...openAsks.slice(-2),
+        {
+          evId: ev.id,
+          appPath: ev.appPath ?? "",
+          appName: (ev.appPath ?? "?").split("\\").pop() ?? "?",
+        },
+      ];
+    }
+  });
+
+  async function resolveAsk(ask: OpenAsk, block: boolean): Promise<void> {
+    openAsks = openAsks.filter((a) => a.evId !== ask.evId);
+    try {
+      if (block) {
+        await cmd("firewall_set_block", { appPath: ask.appPath, blocked: true });
+      } else {
+        await cmd("ask_allow", { appPath: ask.appPath });
+      }
+      await cmd("events_ack", { id: ask.evId }).catch(() => {});
+    } catch (e) {
+      console.error("ask resolution failed:", e);
+    }
+  }
 </script>
 
 <div class="app-shell">
@@ -173,3 +219,44 @@
     </div>
   {/each}
 </div>
+
+{#if openAsks.length > 0}
+  <div class="ask-stack" role="alertdialog" aria-label="Firewall asks">
+    {#each openAsks as ask (ask.evId)}
+      <div class="card ask-card">
+        <div class="event-title" style="display: flex; align-items: center; gap: 8px">
+          <Icon name="shield" size={14} />
+          New app wants network access
+        </div>
+        <div class="event-msg" style="margin: 4px 0 10px">
+          <span class="mono" style="user-select: text; font-size: 12px">{ask.appName}</span>
+          is using the network for the first time.
+        </div>
+        <div class="flex-row" style="gap: 8px">
+          <button
+            class="btn sm primary"
+            onclick={() => resolveAsk(ask, false)}
+            title="Allow this app; it will never ask again"
+          >
+            Allow
+          </button>
+          <button
+            class="btn sm danger"
+            onclick={() => resolveAsk(ask, true)}
+            title="Apply a persistent firewall rule (one UAC prompt)"
+          >
+            Block
+          </button>
+          <span class="spacer"></span>
+          <button
+            class="btn sm"
+            onclick={() => (openAsks = openAsks.filter((a) => a.evId !== ask.evId))}
+            title="Decide later from the Events page"
+          >
+            Later
+          </button>
+        </div>
+      </div>
+    {/each}
+  </div>
+{/if}

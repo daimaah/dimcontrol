@@ -44,6 +44,7 @@ const mockSettings: Settings = {
     dnsChanges: true,
     rdpDetection: true,
     welExport: false,
+    askMode: false,
   },
   lan: {
     enabled: true,

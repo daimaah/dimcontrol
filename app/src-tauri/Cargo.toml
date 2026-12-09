@@ -22,6 +22,7 @@ dc-store = { workspace = true }
 dc-alerts = { workspace = true }
 sha2 = "0.10"
 winreg = { workspace = true }
+sysinfo = { workspace = true }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"

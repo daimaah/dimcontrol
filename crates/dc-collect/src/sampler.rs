@@ -36,6 +36,9 @@ pub struct Sampler {
     /// Lowercased executables blocked by the app firewall, shared with the
     /// app layer (updated on rule apply/remove).
     blocked_apps: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables allowed through a firewall ask prompt —
+    /// shared with the app layer (updated when the user answers an ask).
+    ask_allowed: Arc<RwLock<HashSet<String>>>,
     /// Persisted exe → last-seen file version (the version-change monitor's
     /// cross-restart baseline), read once at startup.
     version_seed: HashMap<String, String>,
@@ -97,6 +100,7 @@ impl Sampler {
         startup_whitelist: Arc<RwLock<HashSet<String>>>,
         seen_apps: Arc<RwLock<HashSet<String>>>,
         blocked_apps: Arc<RwLock<HashSet<String>>>,
+        ask_allowed: Arc<RwLock<HashSet<String>>>,
         version_seed: HashMap<String, String>,
         paused: Arc<AtomicBool>,
         tick_tx: watch::Sender<Arc<Tick>>,
@@ -110,6 +114,7 @@ impl Sampler {
             startup_whitelist,
             seen_apps,
             blocked_apps,
+            ask_allowed,
             version_seed,
             paused,
             tick_tx,
@@ -130,6 +135,7 @@ impl Sampler {
             self.startup_whitelist.clone(),
             self.seen_apps.clone(),
             self.blocked_apps.clone(),
+            self.ask_allowed.clone(),
         );
         let versions = security::VersionWatcher::new(self.version_seed.clone());
         // Security sweeps run on a dedicated OS thread: their FFI calls
