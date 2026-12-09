@@ -6,6 +6,7 @@ export type Page =
   | "firewall"
   | "usage"
   | "map"
+  | "traffic"
   | "things"
   | "history"
   | "events"

@@ -1,8 +1,8 @@
 //! SQLite storage for DimControl: minute-aggregated metric history and alert events.
 
 use dc_core::{
-    AlertEvent, AlertKind, FirewallRule, LanDevice, MinuteRow, Point, PriorityClass, PriorityRule,
-    Severity, WhitelistEntry,
+    AlertEvent, AlertKind, AppTrafficRow, FirewallRule, LanDevice, MinuteRow, Point, PriorityClass,
+    PriorityRule, Severity, WhitelistEntry,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -54,6 +54,13 @@ CREATE TABLE IF NOT EXISTS lan_devices (
     is_local      INTEGER NOT NULL DEFAULT 0,
     is_gateway    INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS app_traffic (
+    minute INTEGER NOT NULL,
+    app    TEXT NOT NULL,
+    bytes  INTEGER NOT NULL,
+    PRIMARY KEY (minute, app)
+);
+CREATE INDEX IF NOT EXISTS idx_app_traffic_app ON app_traffic(app, minute);
 ";
 
 pub struct Store {
@@ -158,8 +165,83 @@ impl Store {
 
     pub fn prune(&self, days: u32) -> rusqlite::Result<usize> {
         let cutoff = now_ms() - i64::from(days) * 86_400_000;
-        self.conn
-            .execute("DELETE FROM samples WHERE ts < ?1", params![cutoff])
+        let samples = self
+            .conn
+            .execute("DELETE FROM samples WHERE ts < ?1", params![cutoff])?;
+        // Per-app traffic minutes share the retention window.
+        let traffic_cutoff = cutoff / 60_000 * 60_000;
+        let _ = self.conn.execute(
+            "DELETE FROM app_traffic WHERE minute < ?1",
+            params![traffic_cutoff],
+        );
+        Ok(samples)
+    }
+
+    /// Flush one minute's worth of per-app traffic rows as a single
+    /// transaction (same write-path discipline as insert_minutes).
+    pub fn insert_app_traffic(&self, rows: &[AppTrafficRow]) -> rusqlite::Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO app_traffic (minute, app, bytes) VALUES (?1, ?2, ?3)",
+            )?;
+            for r in rows {
+                stmt.execute(params![r.ts_minute, r.app, r.bytes as i64])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Per-app traffic summed into buckets of `step_minutes`, optionally
+    /// filtered to one app. Returns (minute_boundary_ms, bytes).
+    pub fn traffic_series(
+        &self,
+        app: Option<&str>,
+        from_ms: i64,
+        to_ms: i64,
+        step_minutes: i64,
+    ) -> rusqlite::Result<Vec<(i64, i64)>> {
+        let step = step_minutes.max(1);
+        let from_minute = from_ms / 60_000;
+        let to_minute = to_ms / 60_000;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT (minute / ?1) * ?1 AS b, SUM(bytes)
+             FROM app_traffic WHERE minute BETWEEN ?2 AND ?3
+             AND (?4 IS NULL OR app = ?4)
+             GROUP BY b ORDER BY b",
+        )?;
+        let rows = stmt.query_map(params![step, from_minute, to_minute, app], |row| {
+            let b: i64 = row.get(0)?;
+            let bytes: i64 = row.get(1)?;
+            Ok((b * 60_000, bytes))
+        })?;
+        rows.collect()
+    }
+
+    /// Top apps by estimated bytes in the range.
+    pub fn traffic_apps(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        limit: u32,
+    ) -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT app, SUM(bytes) AS total FROM app_traffic
+             WHERE minute BETWEEN ?1 AND ?2
+             GROUP BY app ORDER BY total DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![from_ms / 60_000, to_ms / 60_000, limit.max(1)],
+            |row| {
+                let app: String = row.get(0)?;
+                let total: i64 = row.get(1)?;
+                Ok((app, total))
+            },
+        )?;
+        rows.collect()
     }
 
     pub fn insert_event(&self, ev: &AlertEvent) -> rusqlite::Result<u64> {
@@ -614,6 +696,60 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].last_seen_ms, 500);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn app_traffic_series_apps_and_prune() {
+        let s = store();
+        let base = 1_700_000_040_000; // not minute-aligned
+        let minute0 = base / 60_000; // 28333334 — the stored unit
+        let rows = vec![
+            AppTrafficRow {
+                ts_minute: minute0,
+                app: "chrome.exe".into(),
+                bytes: 1000,
+            },
+            AppTrafficRow {
+                ts_minute: minute0,
+                app: "steam.exe".into(),
+                bytes: 500,
+            },
+            AppTrafficRow {
+                ts_minute: minute0 + 1,
+                app: "chrome.exe".into(),
+                bytes: 2500,
+            },
+        ];
+        s.insert_app_traffic(&rows).unwrap();
+        s.insert_app_traffic(&rows).unwrap(); // idempotent
+
+        // Two 1-minute rows bucketed to one 120 s step: 4000 total.
+        let pts = s.traffic_series(None, base, base + 120_000, 2).unwrap();
+        assert_eq!(pts.len(), 1);
+        assert_eq!(pts[0], (minute0 * 60_000, 4000));
+
+        // Filtered to one app.
+        let pts = s
+            .traffic_series(Some("chrome.exe"), base, base + 120_000, 1)
+            .unwrap();
+        assert_eq!(pts.len(), 2);
+        assert_eq!(pts[1].1, 2500);
+
+        let apps = s.traffic_apps(base, base + 120_000, 10).unwrap();
+        assert_eq!(apps[0], ("chrome.exe".into(), 3500));
+        assert_eq!(apps[1], ("steam.exe".into(), 500));
+
+        // Old rows fall out of the retention window.
+        let old_minute = (now_ms() - 90 * 86_400_000) / 60_000;
+        s.insert_app_traffic(&[AppTrafficRow {
+            ts_minute: old_minute,
+            app: "old.exe".into(),
+            bytes: 1,
+        }])
+        .unwrap();
+        s.prune(30).unwrap();
+        let apps = s.traffic_apps(old_minute * 60_000, now_ms(), 10).unwrap();
+        assert!(apps.iter().all(|(a, _)| a != "old.exe"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Application state: settings, history store, sampler wiring, event bridge.
 
-use dc_core::{AlertEvent, MinuteRow, Settings, Tick};
+use dc_core::{AlertEvent, AppTrafficRow, MinuteRow, Settings, Tick};
 use dc_store::Store;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -17,6 +17,9 @@ pub struct AppState {
     /// Lowercased whitelisted startup executables — shared with the sampler's
     /// alert engine and updated by the whitelist commands.
     pub startup_whitelist: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables blocked by the app firewall — shared with the
+    /// sampler's alert engine and updated by the firewall commands.
+    pub blocked_apps: Arc<RwLock<HashSet<String>>>,
     pub paused: Arc<AtomicBool>,
     pub store: Arc<Mutex<Store>>,
     pub tick_rx: watch::Receiver<Arc<Tick>>,
@@ -57,20 +60,33 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
             .unwrap_or_default();
         Arc::new(RwLock::new(paths.into_iter().collect::<HashSet<String>>()))
     };
+    // Firewall-blocked executables (persisted rules), shared with the alert
+    // engine so blocked connect attempts surface in the event feed.
+    let blocked_apps = {
+        let paths = store
+            .lock()
+            .map_err(|e| format!("open store: {e}"))?
+            .firewall_blocked_paths()
+            .unwrap_or_default();
+        Arc::new(RwLock::new(paths.into_iter().collect::<HashSet<String>>()))
+    };
 
     let (tick_tx, tick_rx) = watch::channel(Arc::new(Tick::default()));
     let (alert_tx, alert_rx) = mpsc::channel::<AlertEvent>(256);
     let (batch_tx, batch_rx) = mpsc::channel::<Vec<MinuteRow>>(64);
+    let (app_tx, app_rx) = mpsc::channel::<Vec<AppTrafficRow>>(64);
 
     tauri::async_runtime::spawn(
         dc_collect::Sampler::new(
             settings.clone(),
             startup_whitelist.clone(),
             seen_apps.clone(),
+            blocked_apps.clone(),
             paused.clone(),
             tick_tx,
             alert_tx,
             batch_tx,
+            app_tx,
         )
         .run(),
     );
@@ -78,6 +94,10 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
         let store = store.clone();
         let settings = settings.clone();
         tauri::async_runtime::spawn(store_writer(store, batch_rx, settings));
+    }
+    {
+        let store = store.clone();
+        tauri::async_runtime::spawn(app_traffic_writer(store, app_rx));
     }
     {
         let handle = app.clone();
@@ -89,6 +109,7 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
     Ok(AppState {
         settings,
         startup_whitelist,
+        blocked_apps,
         paused,
         store,
         tick_rx,
@@ -96,6 +117,21 @@ pub fn init(app: &AppHandle) -> Result<AppState, String> {
         settings_path,
         lan: crate::lan::LanState::new(),
     })
+}
+
+/// Flush per-app traffic minutes into the store.
+async fn app_traffic_writer(store: Arc<Mutex<Store>>, mut rx: mpsc::Receiver<Vec<AppTrafficRow>>) {
+    while let Some(rows) = rx.recv().await {
+        let st = store.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(guard) = st.lock() {
+                if let Err(e) = guard.insert_app_traffic(&rows) {
+                    tracing::warn!(error = %e, "app traffic insert failed");
+                }
+            }
+        })
+        .await;
+    }
 }
 
 async fn store_writer(

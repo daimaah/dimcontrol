@@ -10,7 +10,7 @@
 mod hosts;
 pub mod startup;
 
-use dc_core::{AlertEvent, AlertKind, ProcessInfo, Settings, Severity, Snapshot};
+use dc_core::{AlertEvent, AlertKind, ProcessInfo, Proto, Settings, Severity, Snapshot};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, RwLock};
 
@@ -31,11 +31,17 @@ pub struct AlertEngine {
     /// Lowercased executables seen running before (persisted first-run
     /// baseline), shared with the app layer which loads/saves it.
     seen_apps: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables blocked by the app firewall, shared with the
+    /// app layer (updated on every rule apply/remove). While an app is
+    /// blocked, its visible connect attempts surface in the event feed.
+    blocked_apps: Arc<RwLock<HashSet<String>>>,
     hosts_rx: Option<mpsc::Receiver<(u64, i64)>>,
     _watcher: Option<notify::RecommendedWatcher>,
     seen_conns: HashSet<(String, String)>,
     conns_baseline_done: bool,
     seen_apps_done: bool,
+    /// (blocked ident, remote host) attempts already reported.
+    blocked_seen: HashSet<(String, String)>,
     startup_baseline: HashSet<String>,
     startup_done: bool,
     hosts_hash: u64,
@@ -62,17 +68,20 @@ impl AlertEngine {
         settings: Arc<RwLock<Settings>>,
         whitelist: Arc<RwLock<HashSet<String>>>,
         seen_apps: Arc<RwLock<HashSet<String>>>,
+        blocked_apps: Arc<RwLock<HashSet<String>>>,
     ) -> Self {
         let (hosts_rx, watcher) = hosts::spawn_watcher();
         Self {
             settings,
             whitelist,
             seen_apps,
+            blocked_apps,
             hosts_rx,
             _watcher: watcher,
             seen_conns: HashSet::new(),
             conns_baseline_done: false,
             seen_apps_done: false,
+            blocked_seen: HashSet::new(),
             startup_baseline: HashSet::new(),
             startup_done: false,
             hosts_hash: 0,
@@ -147,8 +156,64 @@ impl AlertEngine {
         if cfg.bandwidth_hog_enabled || cfg.daily_quota_bytes > 0 {
             self.check_bandwidth(procs, now_ms, &cfg, &mut out);
         }
+        self.check_blocked_attempts(procs, now_ms, &mut out);
         self.check_sustained(snap, now_ms, &cfg, &mut out);
         out
+    }
+
+    /// Firewall event feed: while an app is blocked, WFP silently drops its
+    /// packets — a blocked outbound attempt stays visible as a SYN_SENT row
+    /// in the TCP table for the retry window, which this poll catches.
+    /// Attempts are deduped per (app, remote host).
+    fn check_blocked_attempts(
+        &mut self,
+        procs: &[ProcessInfo],
+        now_ms: i64,
+        out: &mut Vec<AlertEvent>,
+    ) {
+        let blocked = self
+            .blocked_apps
+            .read()
+            .map(|b| b.clone())
+            .unwrap_or_default();
+        if blocked.is_empty() {
+            return;
+        }
+        for p in procs {
+            let ident = p.path.as_deref().unwrap_or(&p.name).to_ascii_lowercase();
+            if !blocked.contains(&ident) {
+                continue;
+            }
+            let app = display_name(&ident);
+            for c in p.connections.iter() {
+                if c.proto != Proto::Tcp {
+                    continue;
+                }
+                let Some(state) = &c.state else { continue };
+                if state != "SYN_SENT" && state != "SYN_RCVD" {
+                    continue;
+                }
+                let Some(remote) = &c.remote else { continue };
+                let host = remote
+                    .rsplit_once(':')
+                    .map(|(h, _)| h.to_ascii_lowercase())
+                    .unwrap_or_else(|| remote.to_ascii_lowercase());
+                if !self.blocked_seen.insert((ident.clone(), host.clone())) {
+                    continue;
+                }
+                if self.blocked_seen.len() > CONNECTION_SEEN_CAP {
+                    self.blocked_seen.clear();
+                }
+                out.push(make_event(
+                    now_ms,
+                    AlertKind::Firewall,
+                    Severity::Warning,
+                    "Blocked connection attempt",
+                    format!("{app} is blocked by your firewall and tried to connect to {host}."),
+                    Some(ident.clone()),
+                ));
+            }
+        }
     }
 
     /// Bandwidth hog + daily quota, from the per-process IO-counter rate
@@ -560,6 +625,7 @@ mod tests {
             Arc::new(RwLock::new(Settings::default())),
             Arc::new(RwLock::new(HashSet::new())),
             Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
         )
     }
 
@@ -782,6 +848,70 @@ mod tests {
         for t in 1..=20 {
             assert!(e.check(&s, std::slice::from_ref(&p), t * 1_000).is_empty());
         }
+    }
+
+    #[test]
+    fn blocked_app_attempts_surface_once_per_host() {
+        let blocked: HashSet<String> = [r"c:\tools\blocked.exe".to_string()].into();
+        let mut e = AlertEngine::new(
+            Arc::new(RwLock::new(Settings::default())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(HashSet::new())),
+            Arc::new(RwLock::new(blocked)),
+        );
+        let s = snap(0.0, 0.0);
+        let mut p = proc_at(r"C:\Tools\blocked.exe");
+        p.connections = std::sync::Arc::new(vec![
+            NetConnection {
+                proto: Proto::Tcp,
+                local: "10.0.0.2:5000".into(),
+                remote: Some("1.2.3.4:443".into()),
+                state: Some("SYN_SENT".into()),
+            },
+            NetConnection {
+                proto: Proto::Tcp,
+                local: "10.0.0.2:5001".into(),
+                remote: Some("1.2.3.4:80".into()),
+                state: Some("SYN_SENT".into()),
+            },
+            NetConnection {
+                proto: Proto::Tcp,
+                local: "10.0.0.2:5002".into(),
+                remote: Some("5.6.7.8:443".into()),
+                state: Some("ESTABLISHED".into()),
+            },
+        ]);
+
+        // First tick: one firewall alert per distinct host with an attempt
+        // (the generic new-connection rule may also fire for these hosts).
+        let firewall = |evs: Vec<AlertEvent>| -> Vec<AlertEvent> {
+            evs.into_iter()
+                .filter(|ev| ev.kind == AlertKind::Firewall)
+                .collect()
+        };
+        let alerts = firewall(e.check(&s, std::slice::from_ref(&p), 1_000));
+        assert_eq!(alerts.len(), 1, "both SYN_SENT rows target the same host");
+        assert!(alerts[0].message.contains("blocked.exe"));
+        assert!(alerts[0].message.contains("1.2.3.4"));
+
+        // Same attempts again: deduped.
+        assert!(e.check(&s, std::slice::from_ref(&p), 2_000).is_empty());
+
+        // A new host: fresh alert.
+        p.connections = std::sync::Arc::new(vec![NetConnection {
+            proto: Proto::Tcp,
+            local: "10.0.0.2:5003".into(),
+            remote: Some("9.9.9.9:443".into()),
+            state: Some("SYN_SENT".into()),
+        }]);
+        let alerts = firewall(e.check(&s, std::slice::from_ref(&p), 3_000));
+        assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].message.contains("9.9.9.9"));
+
+        // Unblocked apps never alert.
+        let mut quiet = e;
+        quiet.blocked_apps = Arc::new(RwLock::new(HashSet::new()));
+        assert!(quiet.check(&s, std::slice::from_ref(&p), 4_000).is_empty());
     }
 
     #[test]

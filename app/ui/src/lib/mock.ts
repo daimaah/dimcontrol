@@ -14,6 +14,7 @@ import type {
   Snapshot,
   ThingsList,
   ThingsStatus,
+  TrafficHistoryResponse,
   WhitelistEntry,
 } from "./types";
 
@@ -342,6 +343,8 @@ export function mockCmd(name: string, args?: Record<string, any>): Promise<any> 
         sizeBytes: 1_234_567,
         entries: 35_216,
       } satisfies OuiStatus);
+    case "traffic_history":
+      return Promise.resolve(mockTrafficHistory);
     case "app_info":
       return Promise.resolve({ version: "0.1.0-mock", paused });
     default:
@@ -392,6 +395,23 @@ const mockThings: ThingsList = {
     error: null,
   },
   vendorDb: true,
+};
+
+const mockTrafficHistory: TrafficHistoryResponse = {
+  series: {
+    points: Array.from({ length: 60 }, (_, i) => ({
+      tMs: Date.now() - (60 - i) * 60_000,
+      value: Math.random() * 2_000_000,
+    })),
+    stepSecs: 60,
+  },
+  apps: [
+    { app: "chrome.exe", bytes: 412_000_000 },
+    { app: "steam.exe", bytes: 266_000_000 },
+    { app: "vivaldi.exe", bytes: 88_000_000 },
+    { app: "svchost.exe", bytes: 12_000_000 },
+  ],
+  stepSecs: 60,
 };
 
 export function mockEvent(name: string, cb: (payload: unknown) => void): () => void {

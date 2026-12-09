@@ -1,9 +1,9 @@
 //! Firewall IPC: per-app block rules applied through the elevated helper.
 
-use dc_core::{FirewallRule, RuleFile};
+use dc_core::{AlertEvent, AlertKind, FirewallRule, RuleFile, Severity};
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::state::AppState;
 
@@ -89,6 +89,52 @@ fn revert_rule(state: &State<AppState>, app_path: &str, prev: Option<bool>) {
     }
 }
 
+/// Sync the shared blocked-executables set the alert engine reads.
+fn update_blocked_set(state: &State<AppState>) {
+    let paths = state
+        .store
+        .lock()
+        .ok()
+        .map(|g| g.firewall_blocked_paths().unwrap_or_default())
+        .unwrap_or_default();
+    if let Ok(mut set) = state.blocked_apps.write() {
+        *set = paths.into_iter().collect();
+    }
+}
+
+/// Persist a rule-change event into the feed (no toast — rule edits are
+/// deliberate actions, the Events entry is the record).
+fn record_rule_event(app: &AppHandle, state: &State<AppState>, app_path: &str, blocked: bool) {
+    let name = app_path.rsplit(['\\', '/']).next().unwrap_or(app_path);
+    let (title, message) = if blocked {
+        (
+            "Firewall rule applied",
+            format!("{name} was blocked — persistent WFP filters applied."),
+        )
+    } else {
+        (
+            "Firewall rule removed",
+            format!("{name} was unblocked and its rule removed."),
+        )
+    };
+    let mut ev = AlertEvent {
+        id: 0,
+        timestamp_ms: now_ms(),
+        kind: AlertKind::Firewall,
+        severity: Severity::Info,
+        title: title.into(),
+        message,
+        acknowledged: false,
+        app_path: Some(app_path.to_string()),
+    };
+    if let Ok(guard) = state.store.lock() {
+        if let Ok(id) = guard.insert_event(&ev) {
+            ev.id = id;
+        }
+    }
+    let _ = app.emit("alert", &ev);
+}
+
 #[tauri::command]
 pub fn firewall_status(state: State<AppState>) -> FirewallStatus {
     build_status(&state)
@@ -99,6 +145,7 @@ pub fn firewall_status(state: State<AppState>) -> FirewallStatus {
 /// helper fails, keeping stored state == live state.
 #[tauri::command]
 pub fn firewall_set_block(
+    app: AppHandle,
     state: State<AppState>,
     app_path: String,
     blocked: bool,
@@ -145,7 +192,11 @@ pub fn firewall_set_block(
 
     let rules_path = data_dir(&state).join("firewall-rules.json");
     match run_elevated(&helper, &rules_path) {
-        Ok(0) => Ok(build_status(&state)),
+        Ok(0) => {
+            update_blocked_set(&state);
+            record_rule_event(&app, &state, &app_path, blocked);
+            Ok(build_status(&state))
+        }
         Ok(2) => {
             revert_rule(&state, &app_path, prev);
             Err("Administrator approval was declined — the rule was not applied".into())
@@ -167,6 +218,7 @@ pub fn firewall_set_block(
 /// drops its filters and refreshes the status snapshot) through the helper.
 #[tauri::command]
 pub fn firewall_remove_rule(
+    app: AppHandle,
     state: State<AppState>,
     app_path: String,
 ) -> Result<FirewallStatus, String> {
@@ -212,7 +264,11 @@ pub fn firewall_remove_rule(
 
     let rules_path = data_dir(&state).join("firewall-rules.json");
     match run_elevated(&helper, &rules_path) {
-        Ok(0) => Ok(build_status(&state)),
+        Ok(0) => {
+            update_blocked_set(&state);
+            record_rule_event(&app, &state, &app_path, false);
+            Ok(build_status(&state))
+        }
         Ok(2) => {
             if let Some(rule) = prev {
                 let guard = state.store.lock();

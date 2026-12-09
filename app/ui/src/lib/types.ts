@@ -137,7 +137,8 @@ export type AlertKind =
   | "resource"
   | "first-run"
   | "new-device"
-  | "bandwidth";
+  | "bandwidth"
+  | "firewall";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -312,4 +313,15 @@ export interface OuiStatus {
   downloaded: boolean;
   sizeBytes: number | null;
   entries: number | null;
+}
+
+export interface TrafficAppTotal {
+  app: string;
+  bytes: number;
+}
+
+export interface TrafficHistoryResponse {
+  series: SeriesResponse;
+  apps: TrafficAppTotal[];
+  stepSecs: number;
 }

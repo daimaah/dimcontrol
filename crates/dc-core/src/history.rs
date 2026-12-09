@@ -27,6 +27,19 @@ pub struct SeriesResponse {
     pub step_secs: i64,
 }
 
+/// Per-app network bytes accumulated over one minute (always-on IO-counter
+/// estimate, combined directions). Flushed by the sampler every minute.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppTrafficRow {
+    /// Epoch MINUTE index (`ts / 60_000`) — the stored unit in SQLite.
+    pub ts_minute: i64,
+    /// Executable basename the traffic is attributed to (e.g. "chrome.exe").
+    pub app: String,
+    /// Estimated bytes transferred during the minute.
+    pub bytes: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

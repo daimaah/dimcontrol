@@ -69,9 +69,10 @@ events, first-network-activity + new-device + first-run alerts, Things with
 auto-scan, bandwidth hog/quota alerts. The ordered parity plan:
 
 - [ ] **Week 1 — per-app traffic history** (persist ETW/IO-counter bytes over
-      time; Traffic page: stacked down/up graph, per-app filter, WAN/LAN
-      split) and the **firewall event feed** (WFP blocked connections in
-      Events).
+      time; Traffic page: graph, per-app filter, top-apps table — shipped;
+      WAN/LAN split rides on the ETW session, next slice) and the **firewall
+      event feed** (WFP blocked connections in Events — shipped as
+      blocked-attempt detection via SYN_SENT rows + rule-change events).
 - [ ] **Week 2 — security monitors**: app version-change alert, proxy and
       DNS settings monitors, RDP detection, ARP spoofing detection (gateway
       MAC change), while-you-were-away digest.

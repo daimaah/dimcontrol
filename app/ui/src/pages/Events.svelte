@@ -20,6 +20,7 @@
     { value: "first-run", label: "New app" },
     { value: "new-device", label: "Devices" },
     { value: "bandwidth", label: "Bandwidth" },
+    { value: "firewall", label: "Firewall" },
     { value: "temperature", label: "Temperature" },
     { value: "resource", label: "Resource" },
   ];
@@ -93,6 +94,8 @@
         return "Device";
       case "bandwidth":
         return "Bandwidth";
+      case "firewall":
+        return "Firewall";
       case "temperature":
         return "Temperature";
       default:

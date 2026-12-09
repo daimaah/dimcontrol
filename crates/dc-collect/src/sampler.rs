@@ -7,7 +7,9 @@
 //! runs at ~2 s — the same cadence the UI consumes processes at.
 
 use dc_alerts::AlertEngine;
-use dc_core::{gpu_key, temp_key, AlertEvent, IoInfo, MinuteRow, Settings, Snapshot, Tick};
+use dc_core::{
+    gpu_key, temp_key, AlertEvent, AppTrafficRow, IoInfo, MinuteRow, Settings, Snapshot, Tick,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -27,10 +29,14 @@ pub struct Sampler {
     /// Lowercased executables seen running before (first-run baseline),
     /// loaded from the store by the app layer and persisted by it.
     seen_apps: Arc<RwLock<HashSet<String>>>,
+    /// Lowercased executables blocked by the app firewall, shared with the
+    /// app layer (updated on rule apply/remove).
+    blocked_apps: Arc<RwLock<HashSet<String>>>,
     paused: Arc<AtomicBool>,
     tick_tx: watch::Sender<Arc<Tick>>,
     alert_tx: mpsc::Sender<AlertEvent>,
     batch_tx: mpsc::Sender<Vec<MinuteRow>>,
+    app_tx: mpsc::Sender<Vec<AppTrafficRow>>,
 }
 
 struct MinuteAgg {
@@ -80,19 +86,23 @@ impl Sampler {
         settings: Arc<RwLock<Settings>>,
         startup_whitelist: Arc<RwLock<HashSet<String>>>,
         seen_apps: Arc<RwLock<HashSet<String>>>,
+        blocked_apps: Arc<RwLock<HashSet<String>>>,
         paused: Arc<AtomicBool>,
         tick_tx: watch::Sender<Arc<Tick>>,
         alert_tx: mpsc::Sender<AlertEvent>,
         batch_tx: mpsc::Sender<Vec<MinuteRow>>,
+        app_tx: mpsc::Sender<Vec<AppTrafficRow>>,
     ) -> Self {
         Self {
             settings,
             startup_whitelist,
             seen_apps,
+            blocked_apps,
             paused,
             tick_tx,
             alert_tx,
             batch_tx,
+            app_tx,
         }
     }
 
@@ -105,6 +115,7 @@ impl Sampler {
             self.settings.clone(),
             self.startup_whitelist.clone(),
             self.seen_apps.clone(),
+            self.blocked_apps.clone(),
         );
 
         let mut aggs: HashMap<String, MinuteAgg> = HashMap::new();
@@ -112,6 +123,9 @@ impl Sampler {
         let mut generation = 0u64;
         let mut tick_no: u64 = 0;
         let mut last_tick_at = Instant::now();
+        // Per-app network bytes accumulated within the current minute from
+        // the IO-counter rate estimate (combined directions).
+        let mut net_accum: HashMap<String, u64> = HashMap::new();
         // `None` until the first pause transition so each edge emits exactly
         // once; the watch channel keeps the last value for new subscribers.
         let mut pause_pending: Option<bool> = None;
@@ -230,6 +244,34 @@ impl Sampler {
                     .collect();
                 current_minute = minute;
                 let _ = self.batch_tx.send(batch).await;
+                // Per-app traffic rows for the minute that just closed.
+                // Stored unit: epoch MINUTES (the store buckets by minute).
+                if !net_accum.is_empty() {
+                    let rows: Vec<AppTrafficRow> = net_accum
+                        .drain()
+                        .map(|(app, bytes)| AppTrafficRow {
+                            ts_minute: current_minute / 60_000,
+                            app,
+                            bytes,
+                        })
+                        .collect();
+                    let _ = self.app_tx.send(rows).await;
+                }
+            }
+            // Per-app traffic estimate: rate × tick duration, attributed to
+            // the executable basename (combined directions).
+            for p in procs.iter() {
+                if p.net_bps <= 0.0 {
+                    continue;
+                }
+                let key = p
+                    .path
+                    .as_deref()
+                    .and_then(|path| path.rsplit(['\\', '/']).next())
+                    .unwrap_or(&p.name)
+                    .to_string();
+                let bytes = (p.net_bps * secs) as u64;
+                *net_accum.entry(key).or_insert(0) += bytes;
             }
             push(&mut aggs, "cpu.usage", snapshot.cpu.usage as f64);
             push(&mut aggs, "mem.used", snapshot.memory.used_bytes as f64);

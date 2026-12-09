@@ -7,6 +7,7 @@
   import Firewall from "./pages/Firewall.svelte";
   import Usage from "./pages/Usage.svelte";
   import Map from "./pages/Map.svelte";
+  import Traffic from "./pages/Traffic.svelte";
   import Things from "./pages/Things.svelte";
   import History from "./pages/History.svelte";
   import Events from "./pages/Events.svelte";
@@ -40,6 +41,11 @@
       id: "map",
       label: "Map",
       icon: "M12 2C7.58 2 4 5.58 4 10c0 4.17 3.13 7.55 8 12 4.87-4.45 8-7.83 8-12 0-4.42-3.58-8-8-8Zm0 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z",
+    },
+    {
+      id: "traffic",
+      label: "Traffic",
+      icon: "M22 12h-4l-3 9L9 3l-3 9H2",
     },
     {
       id: "things",
@@ -135,6 +141,8 @@
       <Usage />
     {:else if ui.page === "map"}
       <Map />
+    {:else if ui.page === "traffic"}
+      <Traffic />
     {:else if ui.page === "things"}
       <Things />
     {:else if ui.page === "history"}

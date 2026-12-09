@@ -4,7 +4,7 @@
 //! poll its snapshot file and stop it cooperatively via a stop file.
 
 use crate::state::AppState;
-use dc_core::TrafficSnapshot;
+use dc_core::{Point, SeriesResponse, TrafficSnapshot};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -213,6 +213,74 @@ fn merge_hosts(dst: &mut Vec<UsageHost>, src: &BTreeMap<String, [u64; 2]>) {
     }
     dst.sort_by_key(|h| std::cmp::Reverse(h.sent + h.recv));
     dst.truncate(64);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficAppTotal {
+    pub app: String,
+    pub bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficHistoryResponse {
+    /// Aggregated transfer rate (bytes per second averaged over the bucket).
+    pub series: SeriesResponse,
+    /// Top apps in the range, most traffic first.
+    pub apps: Vec<TrafficAppTotal>,
+    pub step_secs: i64,
+}
+
+/// Per-app network traffic history from the persisted minute estimates
+/// (IO-counter, combined directions). Bucket size follows the range like
+/// the metric history does.
+#[tauri::command]
+pub fn traffic_history(
+    state: State<AppState>,
+    app: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<TrafficHistoryResponse, String> {
+    let span = (to_ms - from_ms).max(60_000);
+    let step_secs: i64 = if span <= 2 * 3_600_000 {
+        60
+    } else if span <= 24 * 3_600_000 {
+        300
+    } else if span <= 7 * 86_400_000 {
+        900
+    } else {
+        3600
+    };
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "history store unavailable".to_string())?;
+    let raw = store
+        .traffic_series(app.as_deref(), from_ms, to_ms, step_secs / 60)
+        .map_err(|e| format!("traffic series: {e}"))?;
+    let points: Vec<Point> = raw
+        .into_iter()
+        .map(|(t_ms, bytes)| Point {
+            t_ms,
+            // Average bytes/second over the bucket for a familiar unit.
+            value: bytes as f64 / (step_secs as f64),
+        })
+        .collect();
+    let apps = store
+        .traffic_apps(from_ms, to_ms, 15)
+        .map_err(|e| format!("traffic apps: {e}"))?
+        .into_iter()
+        .map(|(app, bytes)| TrafficAppTotal {
+            app,
+            bytes: bytes.max(0) as u64,
+        })
+        .collect();
+    Ok(TrafficHistoryResponse {
+        series: SeriesResponse { points, step_secs },
+        apps,
+        step_secs,
+    })
 }
 
 fn now_ms() -> i64 {

@@ -58,6 +58,7 @@ fn main() {
             traffic::traffic_start,
             traffic::traffic_stop,
             traffic::traffic_usage,
+            traffic::traffic_history,
             geo::geo_status,
             geo::geo_download,
             geo::map_traffic,

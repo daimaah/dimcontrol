@@ -14,6 +14,8 @@ pub enum AlertKind {
     NewDevice,
     /// Sustained high transfer rate or daily data quota reached.
     Bandwidth,
+    /// Firewall rule changed, or a blocked app attempted to connect.
+    Firewall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
